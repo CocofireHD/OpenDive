@@ -101,6 +101,20 @@ impl Target {
         Ok(())
     }
 
+    pub fn scroll_point(&self) -> Result<(i32, i32)> {
+        self.check()?;
+        let p = cursor()?;
+        if self.bounds.contains(p) && p.1 >= self.bounds.y + 80 && self.hit(p).is_ok() {
+            return Ok(p);
+        }
+        for xy in [(500, 690), (380, 700), (620, 700), (500, 350)] {
+            let p = self.bounds.point(xy);
+            if self.hit(p).is_ok() {
+                return Ok(p);
+            }
+        }
+        bail!("Kein freier Bereich zum Scrollen.")
+    }
     pub fn hit(&self, p: (i32, i32)) -> Result<()> {
         ensure!(self.bounds.contains(p), "Outside selected window");
         unsafe {

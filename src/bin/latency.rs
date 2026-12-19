@@ -962,6 +962,7 @@ async fn external(n: usize) -> Result<()> {
         let seed = 10000 + i * 71;
         panel.clear();
         let task = Task {
+            automatic: false,
             history: vec![],
             instruction: REQUESTS[j].to_string(),
             voice: false,

@@ -21,6 +21,7 @@ pub const LIMIT: usize = 6;
 
 #[derive(Clone)]
 pub struct Task {
+    pub automatic: bool,
     pub history: Vec<Action>,
     pub instruction: String,
     pub model: Option<Model>,
@@ -41,6 +42,7 @@ pub struct Preview {
 }
 
 pub enum Event {
+    Media(&'static str),
     Guidance(String, String, Option<(i32, i32)>),
     Review(Preview),
     Write(usize, oneshot::Sender<()>),
@@ -237,6 +239,16 @@ impl Drop for Session {
     }
 }
 
+fn explicit_click(s: &str) -> bool {
+    matches!(
+        crate::intent::parse(s),
+        crate::intent::Intent::Label {
+            explicit: true,
+            guide: false,
+            ..
+        }
+    )
+}
 async fn named(target: Target, name: &str) -> Result<(i32, i32)> {
     let label = name.to_owned();
     tokio::task::spawn_blocking(move || Lookup::new()?.find(target.hwnd, &label)).await?
@@ -307,13 +319,23 @@ async fn shortcut(
             }));
         }
         Intent::Scroll(steps) if !task.preview_only => {
+            let pos = cursor()?;
+            let found = timeout(
+                Duration::from_millis(220),
+                tokio::task::spawn_blocking(move || Lookup::new()?.scroll_area(target, pos)),
+            )
+            .await;
+            let point = match found {
+                Ok(Ok(Ok(p))) => p,
+                _ => target.scroll_point()?,
+            };
             return Ok(Some(Proposal {
                 action: Action::Scroll {
                     x: 500,
                     y: 500,
                     steps,
                 },
-                point: Some(target.bounds.point((500, 500))),
+                point: Some(point),
                 detail: "Lokal".into(),
                 proof: Proof::Direct,
             }));
@@ -325,6 +347,42 @@ async fn shortcut(
         } => (name, guide || task.preview_only, explicit),
         _ => anyhow::bail!("Wähle „Steuern“ für Texteingabe oder Scrollen."),
     };
+    if let Some(want) = crate::media::Playback::parse(&task.instruction) {
+        let controls = crate::controls::buttons(target).await.unwrap_or_default();
+        let mut buttons = controls.iter().filter(|c| c.playback() == Some(want));
+        if let Some(c) = buttons.next() {
+            ensure!(
+                buttons.next().is_none(),
+                "Mehrere Player sichtbar. Wähle zuerst den gewünschten Player."
+            );
+            return Ok(Some(Proposal::at(
+                c.center,
+                guide,
+                format!("Player · {}", c.name),
+                Proof::Control(c.clone()),
+            )));
+        }
+        if task.automatic
+            && !guide
+            && let Some(msg) = crate::media::change(target, want).await?
+        {
+            return Ok(Some(Proposal {
+                action: Action::Answer { text: msg.into() },
+                point: None,
+                detail: "Windows Media".into(),
+                proof: Proof::Direct,
+            }));
+        }
+        if controls.iter().any(|c| c.playback().is_some()) {
+            anyhow::bail!(match want {
+                crate::media::Playback::Pause =>
+                    "Der Player zeigt bereits „Wiedergabe“. Ich lasse ihn pausiert.",
+                crate::media::Playback::Play =>
+                    "Der Player zeigt bereits „Pause“. Ich lasse ihn laufen.",
+            });
+        }
+        anyhow::bail!("Keinen steuerbaren Player im aktiven Fenster gefunden.");
+    }
     if explicit && let Some(s) = crate::controls::selector(name) {
         let c = crate::controls::ordinal(target, s).await?;
         return Ok(Some(Proposal::at(
@@ -337,7 +395,14 @@ async fn shortcut(
     if task.model.is_some() && !explicit && name.split_whitespace().count() > 3 {
         return Ok(None);
     }
-    if let Ok(Ok(p)) = timeout(Duration::from_millis(180), named(target, name)).await {
+    let named_query = async {
+        if explicit && !guide && crate::flow::navigation(name) {
+            navigation(target, name).await
+        } else {
+            named(target, name).await
+        }
+    };
+    if let Ok(Ok(p)) = timeout(Duration::from_millis(180), named_query).await {
         return Ok(Some(Proposal::at(
             p,
             guide,
@@ -354,7 +419,7 @@ async fn shortcut(
             let c = items[i].clone();
             return Ok(Some(Proposal::at(
                 c.center,
-                guide || !c.name.eq_ignore_ascii_case(name),
+                guide,
                 format!("Windows · {}", c.name),
                 Proof::Control(c),
             )));
@@ -401,7 +466,7 @@ async fn shortcut(
     local::recheck(target.hwnd, &obs, label.center)?;
     Ok(Some(Proposal::at(
         label.center,
-        guide || !exact,
+        guide || (!exact && !explicit),
         format!("OCR · {}", label.text),
         Proof::Ocr(obs),
     )))
@@ -423,6 +488,16 @@ async fn run(
     }
     let mut start = Instant::now();
     let mut local_result = shortcut(target, &task, &http, &mut cache).await?;
+    if let Some(Proposal {
+        action: Action::Answer { .. },
+        proof: Proof::Direct,
+        ..
+    }) = &local_result
+        && let Some(want) = crate::media::Playback::parse(&task.instruction)
+    {
+        out.send(Event::Media(want.result()))?;
+        std::future::pending::<()>().await;
+    }
     let mut history = task.history.clone();
     let mut previous: Option<Proof> = None;
     let mut feed = None;
@@ -652,6 +727,22 @@ async fn run(
             }
             (Action::Scroll { .. }, _) => true,
             (Action::Click { .. }, Proof::Control(c)) if c.video() => true,
+            (Action::Click { .. }, Proof::Control(c))
+                if c.playback().is_some()
+                    && c.playback() == crate::media::Playback::parse(&task.instruction) =>
+            {
+                true
+            }
+            (Action::Click { .. }, Proof::Control(_))
+                if auto_label.is_some() && explicit_click(&task.instruction) =>
+            {
+                true
+            }
+            (Action::Click { .. }, Proof::Name(_))
+                if auto_label.is_some() && explicit_click(&task.instruction) =>
+            {
+                true
+            }
             (Action::Click { .. }, _) => {
                 if let Some(label) = &auto_label {
                     navigation(target, label).await.ok() == point && point.is_some()
@@ -679,7 +770,11 @@ async fn run(
         timeout(REVIEW, rx).await.context("Vorschau abgelaufen")??;
         match &proposal.proof {
             Proof::Control(c) => {
-                let fresh = crate::controls::snapshot(target, c.video()).await?;
+                let fresh = if c.playback().is_some() {
+                    crate::controls::buttons(target).await?
+                } else {
+                    crate::controls::snapshot(target, c.video()).await?
+                };
                 ensure!(
                     fresh.iter().any(|v| c.still_matches(v)),
                     "Ziel hat sich verschoben."
@@ -694,7 +789,10 @@ async fn run(
             Proof::Pixels(frame) => fresh(feed.as_ref().context("Keine Aufnahme")?, frame, &a)?,
             Proof::Direct => {}
         }
-        if automatic && let Some(label) = auto_label {
+        if automatic
+            && !matches!(proposal.proof, Proof::Control(_))
+            && let Some(label) = auto_label
+        {
             ensure!(
                 Some(navigation(target, &label).await?) == point,
                 "Ziel hat sich verschoben."

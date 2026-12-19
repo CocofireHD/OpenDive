@@ -12,6 +12,36 @@ pub enum Intent<'a> {
     },
 }
 
+pub fn scroll(raw: &str) -> Option<i8> {
+    let s = clean(raw);
+    let s = s
+        .trim_start_matches("kannst du ")
+        .trim_start_matches("könntest du ")
+        .trim_start_matches("bitte ");
+    let mut verb = false;
+    let mut direction = None;
+    let mut n = 3;
+    for w in s.split_whitespace() {
+        match w {
+            "scroll" | "scrolle" | "scrollen" | "scrollt" | "skroll" | "skrolle" | "skrollen" => {
+                verb = true
+            }
+            "oben" | "hoch" | "rauf" | "up" | "herauf" if direction.is_none() => {
+                direction = Some(1)
+            }
+            "unten" | "runter" | "herunter" | "down" if direction.is_none() => direction = Some(-1),
+            "leicht" | "bisschen" | "wenig" | "kurz" | "etwas" => n = 1,
+            "weit" | "stark" | "ganz" | "viel" | "schnell" => n = 8,
+            "nach" | "mal" | "bitte" | "hier" | "dort" | "da" | "ein" | "eine" | "die" | "der"
+            | "den" | "seite" | "auf" | "dem" | "meinem" | "bildschirm" | "im" | "fenster"
+            | "weiter" | "wieder" | "zurück" | "nochmal" | "nochmals" | "eben" | "doch"
+            | "einmal" | "langsam" | "noch" | "jetzt" | "stück" | "please" | "page" | "the" => {}
+            _ => return None,
+        }
+    }
+    if verb { direction.map(|d| d * n) } else { None }
+}
+
 pub fn parse(input: &str) -> Intent<'_> {
     let input = input.trim().trim_end_matches(['!', '.', '?']);
     let lower = input.to_ascii_lowercase();
@@ -27,14 +57,8 @@ pub fn parse(input: &str) -> Intent<'_> {
             }
         }
     }
-    match lower.as_str() {
-        "scroll down" | "scroll runter" | "scrolle nach unten" | "scroll nach unten" => {
-            return Intent::Scroll(-3);
-        }
-        "scroll up" | "scroll hoch" | "scrolle nach oben" | "scroll nach oben" => {
-            return Intent::Scroll(3);
-        }
-        _ => {}
+    if let Some(steps) = scroll(&lower) {
+        return Intent::Scroll(steps);
     }
     for (guide, prefixes) in [
         (
@@ -74,6 +98,12 @@ pub fn parse(input: &str) -> Intent<'_> {
                 "klick auf ",
                 "klicke ",
                 "klick ",
+                "drücke auf ",
+                "drück auf ",
+                "drücke ",
+                "drück ",
+                "wähle ",
+                "clicke auf ",
                 "click on ",
                 "click ",
             ][..],
@@ -85,13 +115,34 @@ pub fn parse(input: &str) -> Intent<'_> {
                     .trim_end_matches('?')
                     .trim()
                     .trim_matches('"');
-                let name = if guide {
+                let name = if !guide {
+                    [
+                        "button ",
+                        "schaltfläche ",
+                        "knopf ",
+                        "link ",
+                        "symbol ",
+                        "taste ",
+                        "den button ",
+                        "die schaltfläche ",
+                        "den knopf ",
+                        "den link ",
+                        "das symbol ",
+                        "den reiter ",
+                        "den tab ",
+                        "die taste ",
+                        "den ",
+                        "die ",
+                        "das ",
+                    ]
+                    .iter()
+                    .find_map(|p| name.strip_prefix(p))
+                    .unwrap_or(name)
+                } else {
                     ["das ", "den ", "dem ", "die ", "der ", "hier ", "ich "]
                         .iter()
                         .find_map(|p| name.strip_prefix(p))
                         .unwrap_or(name)
-                } else {
-                    name
                 };
                 if !name.is_empty() {
                     return Intent::Label {
@@ -110,7 +161,7 @@ pub fn parse(input: &str) -> Intent<'_> {
     }
 }
 
-// Synonyms and partial matches are used for pointing only.
+// This only ranks candidates. Execution requires independent proof and review.
 pub fn hint(query: &str, labels: &[Label]) -> Result<Option<usize>> {
     let query = clean(query);
     ensure!(!query.is_empty(), "Bitte gib einen Suchbegriff ein.");
@@ -144,6 +195,8 @@ pub fn hint(query: &str, labels: &[Label]) -> Result<Option<usize>> {
         &["kalender", "calendar"],
         &["datei", "file"],
         &["drucken", "print"],
+        &["pause", "pausetaste", "pausieren", "wiedergabe pausieren"],
+        &["abspielen", "play", "wiedergabe", "fortsetzen"],
     ];
     let group = groups.iter().find(|g| g.contains(&query.as_str()));
     let mut best = None;
@@ -179,6 +232,28 @@ pub fn hint(query: &str, labels: &[Label]) -> Result<Option<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scroll_requests() {
+        for raw in [
+            "Scroll mal bitte runter",
+            "Scrolle auf meinem Bildschirm nach unten",
+            "Kannst du die Seite nach unten scrollen?",
+            "runter scrollen",
+        ] {
+            assert_eq!(scroll(raw), Some(-3), "{raw}");
+        }
+        assert_eq!(scroll("Scroll etwas hoch"), Some(1));
+        assert_eq!(scroll("Scroll wieder nach oben"), Some(3));
+        assert_eq!(scroll("Scroll doch bitte noch einmal nach unten"), Some(-3));
+        for raw in [
+            "nicht scrollen",
+            "wo kann ich nach unten scrollen",
+            "schreibe scroll runter",
+            "scroll hoch und runter",
+        ] {
+            assert_eq!(scroll(raw), None);
+        }
+    }
     #[test]
     fn commands_are_explicit() {
         assert!(matches!(parse("Tippe „Hallo“"), Intent::Type("Hallo")));

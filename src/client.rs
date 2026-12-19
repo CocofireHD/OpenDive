@@ -1,4 +1,4 @@
-//! Explicit client-area capture. No desktop DC, global hooks or simulated keys.
+//! Foreground client capture and separate, explicit read-only monitor snapshots.
 use crate::target::Bounds;
 use anyhow::{Context, Result, ensure};
 use std::ptr::null_mut;
@@ -16,6 +16,39 @@ impl Shot {
         // The benchmark owns its fixture. Outside it the foreground and
         // geometry are checked on both sides of the transfer.
         let (pid, area) = inspect(h)?;
+        let bgra = Self::transfer(h, area, |_, dest, pixels, size| unsafe {
+            // Ask the selected app to render its client directly. Pixel copies
+            // of a visible DC may include unrelated overlapping windows.
+
+            // First request normal GDI rendering. Some hardware-accelerated
+            // windows only render with FULLCONTENT. Retry a blank surface
+            // in the same client, never a changed label or a rejected call.
+            let mut ok = PrintWindow(h, dest, PW_CLIENTONLY) != 0 && GdiFlush() != 0;
+            if ok
+                && blank(std::slice::from_raw_parts(pixels.cast::<u8>(), size))
+                && inspect(h).is_ok_and(|v| v == (pid, area))
+            {
+                const PW_RENDERFULLCONTENT: u32 = 2;
+                ok = PrintWindow(h, dest, PW_CLIENTONLY | PW_RENDERFULLCONTENT) != 0
+                    && GdiFlush() != 0;
+            }
+            ok
+        })?;
+        ensure!(inspect(h)? == (pid, area), "Window changed during capture");
+        ensure!(!blank(&bgra), "Window returned a blank frame");
+        Ok(Self { area, bgra })
+    }
+    pub(crate) fn display(area: Bounds) -> Result<Self> {
+        let bgra = Self::transfer(null_mut(), area, |src, dest, _, _| unsafe {
+            BitBlt(dest, 0, 0, area.w, area.h, src, area.x, area.y, SRCCOPY) != 0 && GdiFlush() != 0
+        })?;
+        Ok(Self { area, bgra })
+    }
+    fn transfer(
+        h: HWND,
+        area: Bounds,
+        copy: impl FnOnce(HDC, HDC, *mut core::ffi::c_void, usize) -> bool,
+    ) -> Result<Vec<u8>> {
         ensure!(
             area.w > 0 && area.h > 0 && area.w as i64 * area.h as i64 <= 16_777_216,
             "Unsupported window size"
@@ -52,21 +85,7 @@ impl Shot {
                 );
                 let old = SelectObject(dest, bmp);
                 ensure!(!old.is_null(), "Cannot select capture bitmap");
-                // Ask the selected app to render its client directly. Pixel copies
-                // of a visible DC may include unrelated overlapping windows.
-
-                // First request normal GDI rendering. Some hardware-accelerated
-                // windows only render with FULLCONTENT. Retry a blank surface
-                // in the same client, never a changed label or a rejected call.
-                let mut ok = PrintWindow(h, dest, PW_CLIENTONLY) != 0 && GdiFlush() != 0;
-                if ok
-                    && blank(std::slice::from_raw_parts(pixels.cast::<u8>(), size))
-                    && inspect(h).is_ok_and(|v| v == (pid, area))
-                {
-                    const PW_RENDERFULLCONTENT: u32 = 2;
-                    ok = PrintWindow(h, dest, PW_CLIENTONLY | PW_RENDERFULLCONTENT) != 0
-                        && GdiFlush() != 0;
-                }
+                let ok = copy(src, dest, pixels, size);
                 let err = std::io::Error::last_os_error();
                 SelectObject(dest, old);
                 if !ok {
@@ -81,9 +100,7 @@ impl Shot {
             ReleaseDC(h, src);
             result?
         };
-        ensure!(inspect(h)? == (pid, area), "Window changed during capture");
-        ensure!(!blank(&bgra), "Window returned a blank frame");
-        Ok(Self { area, bgra })
+        Ok(bgra)
     }
 }
 fn blank(bgra: &[u8]) -> bool {

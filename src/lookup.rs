@@ -135,6 +135,52 @@ impl Lookup {
             Ok(r.GetText(162)? == text)
         }
     }
+    pub fn scroll_area(&self, t: crate::target::Target, p: (i32, i32)) -> Result<(i32, i32)> {
+        t.check()?;
+        let mut best = None;
+        unsafe {
+            let root = self.api.ElementFromHandle(HWND(t.hwnd as _))?;
+            let scroll = self.api.CreatePropertyCondition(
+                UIA_ScrollVerticallyScrollablePropertyId,
+                &VARIANT::from(true),
+            )?;
+            let onscreen = self
+                .api
+                .CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
+            let cache = self.api.CreateCacheRequest()?;
+            cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
+            let nodes = root.FindAllBuildCache(
+                TreeScope_Subtree,
+                &self.api.CreateAndCondition(&scroll, &onscreen)?,
+                &cache,
+            )?;
+            for i in 0..nodes.Length()?.min(64) {
+                let b = nodes.GetElement(i)?.CachedBoundingRectangle()?;
+                let x = b.left.max(t.bounds.x);
+                let y = b.top.max(t.bounds.y);
+                let right = b.right.min(t.bounds.x + t.bounds.w);
+                let bottom = b.bottom.min(t.bounds.y + t.bounds.h);
+                if right - x < 24 || bottom - y < 24 {
+                    continue;
+                }
+                let inside = (x..right).contains(&p.0) && (y..bottom).contains(&p.1);
+                let point = if inside {
+                    p
+                } else {
+                    (x.midpoint(right), y.midpoint(bottom))
+                };
+                if t.hit(point).is_err() {
+                    continue;
+                }
+                let score = (inside, i64::from(right - x) * i64::from(bottom - y));
+                if best.is_none_or(|(s, _)| score > s) {
+                    best = Some((score, point));
+                }
+            }
+        }
+        t.check()?;
+        best.map(|(_, p)| p).context("Kein Scrollbereich")
+    }
     pub fn find(&self, hwnd: isize, label: &str) -> Result<(i32, i32)> {
         self.locate(hwnd, label, false)
     }
@@ -170,6 +216,11 @@ impl Lookup {
                 }
                 if navigation {
                     let role = el.CurrentControlType()?;
+                    // WPF can expose both a button and its child TextBlock.
+                    // Only interactive elements count towards uniqueness.
+                    if role == UIA_TextControlTypeId {
+                        continue;
+                    }
                     ensure!(
                         [
                             UIA_ButtonControlTypeId,

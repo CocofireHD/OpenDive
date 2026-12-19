@@ -172,6 +172,10 @@ fn action_start(s: &str) -> bool {
         "tippe ",
         "klicke ",
         "klick ",
+        "pausier",
+        "spiel weiter",
+        "spiele weiter",
+        "drück",
         "scrolle ",
         "scroll ",
         "zeige ",
@@ -491,6 +495,20 @@ pub fn navigation(name: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn playback_scroll_click_chain() {
+        let q =
+            compile("Pausiere das Video und klicke auf Einstellungen und scroll wieder nach oben")
+                .unwrap();
+        assert_eq!(q.len(), 3);
+        assert!(
+            matches!(&q[0],Step::Task(t) if crate::media::Playback::parse(t)==Some(crate::media::Playback::Pause))
+        );
+        assert!(
+            matches!(&q[1],Step::Task(t) if matches!(crate::intent::parse(t),crate::intent::Intent::Label{guide:false,explicit:true,..}))
+        );
+        assert!(matches!(&q[2],Step::Task(t) if crate::intent::scroll(t)==Some(3)));
+    }
+    #[test]
     fn search_and_select() {
         let steps =
             compile("Öffne YouTube und suche nach Katzen und öffne das zweite Video").unwrap();
@@ -669,6 +687,11 @@ pub fn allowed(text: &str) -> Vec<String> {
 }
 
 pub fn needs_planning(text: &str, steps: &VecDeque<Step>) -> bool {
+    if steps.len() == 1
+        && (crate::media::Playback::parse(text).is_some() || crate::intent::scroll(text).is_some())
+    {
+        return false;
+    }
     let ids = allowed(text);
     if ids.is_empty()
         || steps

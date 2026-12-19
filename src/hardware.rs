@@ -5,7 +5,7 @@ use std::time::Duration;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Entry {
     name: String,
     digest: String,
@@ -27,16 +27,17 @@ struct Score {
 }
 
 pub fn gpu_capable() -> bool {
-    budget() >= 3 * (1 << 30)
-        && unsafe {
-            CreateDXGIFactory1::<IDXGIFactory1>().is_ok_and(|f| {
-                (0..16).any(|i| {
-                    f.EnumAdapters1(i)
-                        .and_then(|a| a.GetDesc1())
-                        .is_ok_and(|d| d.DedicatedVideoMemory >= 6 * (1usize << 30))
-                })
+    // Low available system RAM is a reason to avoid loading the 2B
+    // recognizer on the CPU. The Vulkan worker has its own startup fallback.
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>().is_ok_and(|f| {
+            (0..16).any(|i| {
+                f.EnumAdapters1(i)
+                    .and_then(|a| a.GetDesc1())
+                    .is_ok_and(|d| d.DedicatedVideoMemory >= 6 * (1usize << 30))
             })
-        }
+        })
+    }
 }
 fn budget() -> u64 {
     let mut m = MEMORYSTATUSEX {
@@ -108,12 +109,42 @@ fn pick(models: &[Entry], scores: &[Score], limit: u64) -> Option<String> {
         .max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
         .map(|(_, _, m)| m.name.clone())
 }
+#[derive(Deserialize)]
+struct Resident {
+    name: String,
+    digest: String,
+    size: u64,
+    size_vram: u64,
+}
+#[derive(Deserialize)]
+struct Running {
+    models: Vec<Resident>,
+}
+fn resident(models: &[Entry], scores: &[Score], running: &[Resident]) -> Option<String> {
+    // Reuse a fully GPU-resident local model only when both the name and
+    // digest match the installed catalog. Retain the normal model filters.
+    let loaded: Vec<_> = models
+        .iter()
+        .filter(|m| {
+            running.iter().any(|r| {
+                r.name == m.name
+                    && !m.digest.is_empty()
+                    && r.digest == m.digest
+                    && r.size > 0
+                    && r.size_vram >= r.size
+            })
+        })
+        .cloned()
+        .collect();
+    pick(&loaded, scores, u64::MAX)
+}
+
 pub async fn auto() -> Option<String> {
     if std::env::var_os("OPENDIVE_OFFLINE").is_some() {
         return None;
     }
-    let tags = crate::model::client()
-        .ok()?
+    let client = crate::model::client().ok()?;
+    let tags = client
         .get("http://127.0.0.1:11434/api/tags")
         .timeout(Duration::from_millis(300))
         .send()
@@ -135,11 +166,50 @@ pub async fn auto() -> Option<String> {
         .ok()
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or_default();
-    pick(&tags.models, &scores, budget())
+    if let Some(model) = pick(&tags.models, &scores, budget()) {
+        return Some(model);
+    }
+    let running = client
+        .get("http://127.0.0.1:11434/api/ps")
+        .timeout(Duration::from_millis(250))
+        .send()
+        .await
+        .ok()?
+        .json::<Running>()
+        .await
+        .ok()?;
+    resident(&tags.models, &scores, &running.models)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reuse_gpu_model_only_on_verified_match() {
+        let mut m = Entry {
+            name: "qwen3.5:4b".into(),
+            digest: "123".into(),
+            size: 3_000_000_000,
+            remote_model: None,
+            remote_host: None,
+        };
+        let r = Resident {
+            name: m.name.clone(),
+            digest: m.digest.clone(),
+            size: m.size,
+            size_vram: m.size,
+        };
+        let check = |m: &Entry, r: &Resident| {
+            resident(std::slice::from_ref(m), &[], std::slice::from_ref(r))
+        };
+        assert_eq!(check(&m, &r).as_deref(), Some("qwen3.5:4b"));
+        m.remote_host = Some("remote".into());
+        assert_eq!(check(&m, &r), None);
+        m.remote_host = None;
+        m.digest = "changed".into();
+        assert_eq!(check(&m, &r), None);
+        m.digest = r.digest.clone();
+        assert_eq!(check(&m, &Resident { size_vram: 1, ..r }), None);
+    }
     #[test]
     fn measured_local_only() {
         let mut models = ["qwen3.5:2b", "qwen3-vl:4b", "gemma4:cloud"].map(|name| Entry {

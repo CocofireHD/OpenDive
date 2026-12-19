@@ -30,10 +30,14 @@ const START: i32 = 1;
 const STOP: i32 = 2;
 const APPROVE: i32 = 3;
 
+struct Background {
+    screen: bool,
+    rx: tokio::sync::oneshot::Receiver<Result<String>>,
+}
 struct App {
     panel: Panel,
     questions: research::Dialogue,
-    online: Option<tokio::sync::oneshot::Receiver<Result<String>>>,
+    background: Option<Background>,
     context: opendive::conversation::Conversation,
     sketch: Option<tokio::sync::oneshot::Receiver<Result<opendive::diagram::Diagram>>>,
     last_sketch: Option<opendive::diagram::Diagram>,
@@ -46,7 +50,7 @@ struct App {
 
 impl App {
     fn reset(&mut self, info: &str) {
-        self.online = None;
+        self.background = None;
         self.sketch = None;
         self.last_sketch = None;
         if self.live.as_ref().is_some_and(|l| !l.typed) {
@@ -70,7 +74,7 @@ impl App {
     }
 
     fn finish(&mut self, info: &str) {
-        self.online = None;
+        self.background = None;
         self.sketch = None;
         if self.live.as_ref().is_some_and(|l| l.typed) {
             self.reset(info);
@@ -124,7 +128,7 @@ impl App {
         let Some(plan) = &mut live.flow else { return };
         plan.completed += 1;
         plan.origin = origin;
-        plan.after = Instant::now() + Duration::from_millis(220);
+        plan.after = Instant::now() + Duration::from_millis(125);
         live.reviewed = None;
         self.running = None;
         self.settling = None;
@@ -365,6 +369,12 @@ impl App {
             task.history = self.context.history(&instruction);
         }
         task.instruction = instruction;
+        if opendive::intent::scroll(&task.instruction).is_some()
+            || opendive::media::Playback::parse(&task.instruction).is_some()
+        {
+            task.model = None;
+            task.continue_after = false;
+        }
         if task.model.is_some() {
             ensure!(
                 live.requests < 6,
@@ -454,9 +464,12 @@ impl App {
                         && live.flow.is_none()
                         && !self.running.as_ref().is_some_and(Session::marking)
                     {
-                        if self.online.is_none()
+                        if self.background.is_none()
                             && live.cache.is_none()
                             && !research::may_be_question(&text)
+                            && !["scroll", "skroll", "paus", "spiel", "klick", "drück"]
+                                .iter()
+                                .any(|prefix| text.starts_with(prefix))
                             && (live.template.text_only || live.template.model.is_none())
                         {
                             live.cache = live.target.map(session::warm);
@@ -510,13 +523,13 @@ impl App {
                     Command::Submit(mut instruction) => {
                         self.panel.hide_drawing();
                         self.sketch = None;
-                        self.online = None;
+                        self.background = None;
                         let query = text.trim().to_lowercase();
                         if !live.typed {
                             let request = self.questions.route(&query, self.panel.research, false);
                             if !matches!(request, research::Request::Local) {
                                 let model = live.template.model.clone();
-                                self.research(request, model)?;
+                                self.lookup(request, model)?;
                                 continue;
                             }
                         }
@@ -567,6 +580,25 @@ impl App {
                                 && !model.name.contains("cloud")
                         }) {
                             live.requests = 0;
+                        }
+                        if live.flow.is_some()
+                            && (opendive::media::Playback::parse(&query).is_some()
+                                || opendive::intent::scroll(&query).is_some())
+                            && live.flow.as_ref().is_some_and(|p| {
+                                p.planner.is_some()
+                                    || (p.calculation.is_none()
+                                        && p.switch.is_none()
+                                        && p.browser.is_none()
+                                        && self
+                                            .running
+                                            .as_ref()
+                                            .is_some_and(|s| s.written == 0 && s.review.is_none()))
+                            })
+                        {
+                            self.running = None;
+                            live.flow = None;
+                            live.pending.clear();
+                            self.settling = None;
                         }
                         if live.flow.is_some()
                             && live.reviewed.is_none()
@@ -703,7 +735,7 @@ impl App {
     }
 
     fn arm(&mut self, voice: bool) -> Result<()> {
-        if self.online.is_some() {
+        if self.background.is_some() {
             return Ok(());
         }
         let p = &self.panel;
@@ -716,7 +748,7 @@ impl App {
         if !voice {
             let request = self.questions.route(&instruction, p.research, false);
             if !matches!(request, research::Request::Local) {
-                return self.research(request, p.selected_model().ok().flatten());
+                return self.lookup(request, p.selected_model().ok().flatten());
             }
         }
         let model = p.selected_model()?;
@@ -754,6 +786,7 @@ impl App {
         };
         self.armed = Some((
             Task {
+                automatic: p.mode == ui::AUTO && !preview_only,
                 history: vec![],
                 instruction,
                 model,
@@ -829,11 +862,11 @@ impl App {
             template.voice = false;
             template.instruction.clear();
             self.panel.live(
-                "Sprachsteuerung",
-                if self.panel.nano {
-                    "Cohere Transcribe 2 wird geladen …"
+                if typed { "Auftrag" } else { "Sprachsteuerung" },
+                if typed {
+                    "Verarbeite …"
                 } else {
-                    "Vosk wird geladen …"
+                    "Mikrofon wird gestartet …"
                 },
                 None,
             );
@@ -904,7 +937,7 @@ impl App {
         Ok(())
     }
 
-    fn research(&mut self, request: research::Request, model: Option<model::Model>) -> Result<()> {
+    fn lookup(&mut self, request: research::Request, model: Option<model::Model>) -> Result<()> {
         self.sketch = None;
         self.last_sketch = None;
         self.running = None;
@@ -920,8 +953,9 @@ impl App {
             UnregisterHotKey(self.panel.main, APPROVE);
         }
         self.panel.clear();
-        let q = match request {
-            research::Request::Ask(q) => q,
+        let (q, display) = match request {
+            research::Request::Display(scope, q) => (q, Some(scope)),
+            research::Request::Ask(q) => (q, None),
             research::Request::Reply(msg) => {
                 self.finish(msg);
                 return Ok(());
@@ -936,34 +970,60 @@ impl App {
                 );
                 RegisterHotKey(self.panel.main, STOP, MOD_NOREPEAT, VK_ESCAPE as u32);
             }
-            self.panel.status("Suche mit DuckDuckGo …");
-        } else {
+            if display.is_some() {
+                self.panel.hide()
+            } else {
+                self.panel.status("Suche mit DuckDuckGo …");
+            }
+        } else if display.is_none() {
             self.panel.live("Suche mit DuckDuckGo …", &q, None);
         }
         let http = self.client.clone();
         let (mut tx, rx) = tokio::sync::oneshot::channel();
-        self.online = Some(rx);
+        self.background = Some(Background {
+            screen: display.is_some(),
+            rx,
+        });
+        let images = !self.panel.text_only;
         tokio::spawn(async move {
+            let lookup = async {
+                if let Some(scope) = display {
+                    tokio::time::sleep(Duration::from_millis(45)).await;
+                    opendive::screens::answer(scope, &http, model.as_ref(), &q, images).await
+                } else {
+                    research::answer(&http, model.as_ref(), &q).await
+                }
+            };
             tokio::select! {
                 _=tx.closed()=>(),
-                value=research::answer(&http,model.as_ref(),&q)=>{let _=tx.send(value);}
+                value=lookup=>{let _=tx.send(value);}
             }
         });
         Ok(())
     }
     fn check(&mut self) -> Result<()> {
-        if let Some(rx) = &mut self.online {
+        if let Some(Background { screen, rx }) = &mut self.background {
+            let display = *screen;
             use tokio::sync::oneshot::error::TryRecvError;
             let response = match rx.try_recv() {
                 Ok(Ok(reply)) => Some(reply),
                 Err(TryRecvError::Empty) => None,
-                _ => Some("Websuche fehlgeschlagen. Bitte erneut versuchen.".into()),
+                Ok(Err(err)) if display => Some(err.to_string()),
+                _ => Some("Abfrage fehlgeschlagen. Bitte erneut versuchen.".into()),
             };
             if let Some(reply) = response {
-                self.online = None;
+                self.background = None;
                 // Always plain text, never dispatch or speak network data.
                 if self.live.as_ref().is_some_and(|l| !l.typed) {
-                    self.panel.live("Webantwort · Hört zu", &reply, None);
+                    self.panel.live(
+                        if display {
+                            "Bildschirm · Hört zu"
+                        } else {
+                            "Webantwort · Hört zu"
+                        },
+                        &reply,
+                        None,
+                    );
                 } else {
                     self.reset(&reply);
                 }
@@ -987,7 +1047,7 @@ impl App {
                     live.target = next;
                     live.cache = None;
                     live.prior = None;
-                    if self.online.is_none() {
+                    if self.background.is_none() {
                         let message = next
                             .and_then(|t| opendive::apps::process_of(t.hwnd))
                             .map_or_else(
@@ -1276,8 +1336,23 @@ impl App {
                     if self.live.as_ref().is_some_and(|l| l.flow.is_some()) {
                         let result = match &action {
                             Action::Type { text } => format!("Text geprüft · „{text}“"),
-                            Action::Click { .. } => "Klick ausgeführt.".into(),
-                            Action::Scroll { .. } => "Scrollen ausgeführt.".into(),
+                            Action::Click { .. } => {
+                                match opendive::media::Playback::parse(&s.task.instruction) {
+                                    Some(opendive::media::Playback::Pause) => {
+                                        "Pause gedrückt.".into()
+                                    }
+                                    Some(opendive::media::Playback::Play) => {
+                                        "Wiedergabe gedrückt.".into()
+                                    }
+                                    None => "Klick ausgeführt.".into(),
+                                }
+                            }
+                            Action::Scroll { steps, .. } => if *steps > 0 {
+                                "Mausrad nach oben gesendet."
+                            } else {
+                                "Mausrad nach unten gesendet."
+                            }
+                            .into(),
                             _ => unreachable!(),
                         };
                         self.step_done(result, p.unwrap_or(cursor()?));
@@ -1287,6 +1362,10 @@ impl App {
                         ));
                     }
                 }
+            }
+            Event::Media(text) => {
+                let origin = s.origin;
+                self.step_done(text.into(), origin);
             }
             Event::End(msg) => self.finish(&msg),
         }
@@ -1315,7 +1394,7 @@ impl App {
                 if self.armed.is_none()
                     && self.running.is_none()
                     && self.live.is_none()
-                    && self.online.is_none() =>
+                    && self.background.is_none() =>
             {
                 match msg.wParam {
                     ui::ARM => self.arm(false)?,
@@ -1331,7 +1410,7 @@ impl App {
                         } else {
                             let request = self.questions.route(&q, self.panel.research, true);
                             let model = self.panel.selected_model().ok().flatten();
-                            self.research(request, model)?;
+                            self.lookup(request, model)?;
                         }
                     }
                     ui::ENGINE
@@ -1367,7 +1446,7 @@ impl App {
                     if self.live.is_some()
                         || self.armed.is_some()
                         || self.running.is_some()
-                        || self.online.is_some()
+                        || self.background.is_some()
                     {
                         self.reset("Gestoppt. Mikrofon aus.");
                     } else {
@@ -1420,7 +1499,7 @@ fn app(local: Option<String>) -> Result<()> {
     let mut app = App {
         panel: Panel::create()?,
         questions: Default::default(),
-        online: None,
+        background: None,
         context: Default::default(),
         sketch: None,
         last_sketch: None,
@@ -1442,6 +1521,9 @@ fn app(local: Option<String>) -> Result<()> {
         if let Some(name) = local {
             app.panel.select_local(name);
         }
+        std::thread::spawn(|| {
+            let _ = opendive::speech::prepare_streaming();
+        });
         if app.panel.nano {
             // Load local weights in the background without opening the microphone.
             std::thread::spawn(|| {

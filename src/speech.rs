@@ -26,14 +26,13 @@ struct Utterance {
 }
 pub struct Decoder {
     recognizer: Handle,
-    model: Handle,
     accept: Accept,
     partial: Read,
     result: Read,
+    finish: Read,
+    quiet_samples: usize,
     reset: Release,
     free_rec: Release,
-    free_model: Release,
-    _dll: Library,
     last: String,
     started: Option<Instant>,
     idle_samples: usize,
@@ -70,6 +69,63 @@ pub fn assets() -> Result<PathBuf> {
     bail!("Sprachpaket fehlt. Bitte den Ordner speech neben opendive.exe entpacken.")
 }
 
+// A Vosk model is immutable and shareable between recognizers. Retain the
+// library and model together for the process lifetime, never a recognizer.
+struct Weights {
+    dll: Library,
+    model: Handle,
+    release: Release,
+}
+// SAFETY: Access is serialized by WEIGHTS. Vosk permits sharing its model
+// between threads. Each recognizer stays on its own listening thread.
+unsafe impl Send for Weights {}
+impl Drop for Weights {
+    fn drop(&mut self) {
+        unsafe { (self.release)(self.model) }
+    }
+}
+static WEIGHTS: std::sync::Mutex<Option<Weights>> = std::sync::Mutex::new(None);
+pub fn prepare_streaming() -> Result<()> {
+    let mut slot = WEIGHTS
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Sprachmodell nicht verfügbar"))?;
+    if slot.is_some() {
+        return Ok(());
+    }
+    let dir = assets()?;
+    let path = dir.join("vosk-model-small-de-0.15");
+    ensure!(
+        path.join("am/final.mdl").is_file(),
+        "Deutsches Sprachmodell fehlt."
+    );
+    let name = CString::new(path.to_string_lossy().as_bytes())?;
+    // Load the bundled x64 ABI and its private dependencies by absolute
+    // path. Keep the DLL loaded for as long as any recognizer can use it.
+    unsafe {
+        let dll = Library::load_with_flags(
+            dir.join("libvosk.dll"),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+        .context("Vosk konnte nicht geladen werden")?;
+        let set_log = *dll.get::<unsafe extern "C" fn(i32)>(b"vosk_set_log_level\0")?;
+        let create =
+            *dll.get::<unsafe extern "C" fn(*const c_char) -> Handle>(b"vosk_model_new\0")?;
+        let release = *dll.get::<Release>(b"vosk_model_free\0")?;
+        set_log(-1);
+        let model = create(name.as_ptr());
+        ensure!(
+            !model.is_null(),
+            "Sprachmodell konnte nicht geöffnet werden."
+        );
+        *slot = Some(Weights {
+            model,
+            release,
+            dll,
+        });
+    }
+    Ok(())
+}
+
 impl Decoder {
     pub fn new() -> Result<Self> {
         Self::with_nano(crate::transcribe::enabled())
@@ -79,53 +135,35 @@ impl Decoder {
             crate::transcribe::prepare()
                 .context("Cohere nicht bereit. Wähle Vosk in den Einstellungen.")?;
         }
-        let dir = assets()?;
-        let path = dir.join("vosk-model-small-de-0.15");
-        ensure!(
-            path.join("am/final.mdl").is_file(),
-            "Deutsches Sprachmodell fehlt."
-        );
-        let name = CString::new(path.to_string_lossy().as_bytes())?;
-        // Load the bundled x64 ABI and its private dependencies by absolute
-        // path. Resolve every symbol before allocating either native object.
+        Self::streaming(nano)
+    }
+    fn streaming(nano: bool) -> Result<Self> {
+        prepare_streaming()?;
+        let slot = WEIGHTS
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Sprachmodell nicht verfügbar"))?;
+        let weights = slot.as_ref().context("Sprachmodell fehlt")?;
+        let dll = &weights.dll;
         unsafe {
-            let dll = Library::load_with_flags(
-                dir.join("libvosk.dll"),
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-            .context("Vosk konnte nicht geladen werden")?;
-            let set_log = *dll.get::<unsafe extern "C" fn(i32)>(b"vosk_set_log_level\0")?;
-            let create =
-                *dll.get::<unsafe extern "C" fn(*const c_char) -> Handle>(b"vosk_model_new\0")?;
             let open =
                 *dll.get::<unsafe extern "C" fn(Handle, f32) -> Handle>(b"vosk_recognizer_new\0")?;
-            let free_model = *dll.get::<Release>(b"vosk_model_free\0")?;
             let reset = *dll.get::<Release>(b"vosk_recognizer_reset\0")?;
             let free_rec = *dll.get::<Release>(b"vosk_recognizer_free\0")?;
             let accept = *dll.get::<Accept>(b"vosk_recognizer_accept_waveform_s\0")?;
             let partial = *dll.get::<Read>(b"vosk_recognizer_partial_result\0")?;
             let result = *dll.get::<Read>(b"vosk_recognizer_result\0")?;
-            set_log(-1);
-            let model = create(name.as_ptr());
-            ensure!(
-                !model.is_null(),
-                "Sprachmodell konnte nicht geöffnet werden."
-            );
-            let recognizer = open(model, 16000.);
-            if recognizer.is_null() {
-                free_model(model);
-                bail!("Spracherkennung nicht verfügbar.")
-            }
+            let finish = *dll.get::<Read>(b"vosk_recognizer_final_result\0")?;
+            let recognizer = open(weights.model, 16000.);
+            ensure!(!recognizer.is_null(), "Spracherkennung nicht verfügbar.");
             Ok(Self {
-                _dll: dll,
-                model,
                 recognizer,
-                free_model,
                 reset,
                 free_rec,
                 accept,
                 partial,
                 result,
+                finish,
+                quiet_samples: 0,
                 last: String::new(),
                 started: None,
                 idle_samples: 0,
@@ -138,6 +176,7 @@ impl Decoder {
     pub fn reset(&mut self) {
         unsafe { (self.reset)(self.recognizer) };
         self.epoch += 1;
+        self.quiet_samples = 0;
         self.idle_samples = 0;
         self.started = None;
         self.last.clear();
@@ -185,8 +224,26 @@ impl Decoder {
         }
         let status = unsafe { (self.accept)(self.recognizer, pcm.as_ptr(), pcm.len() as i32) };
         ensure!(status >= 0, "Fehler beim Erkennen der Sprache");
-        let done = status > 0;
-        let read = if done { self.result } else { self.partial };
+        // A short, complete playback/scroll phrase can end after 480 ms of
+        // silence. Flush the recognizer and use its FINAL output only. Leave
+        // dictation, click targets and longer requests on the normal endpoint.
+        self.quiet_samples = if loud {
+            0
+        } else {
+            self.quiet_samples.saturating_add(pcm.len())
+        };
+        let flush = status == 0
+            && self.pending.is_some()
+            && self.quiet_samples >= 7680
+            && quick_control(&self.last);
+        let done = status > 0 || flush;
+        let read = if flush {
+            self.finish
+        } else if done {
+            self.result
+        } else {
+            self.partial
+        };
         let raw = unsafe { read(self.recognizer) };
         ensure!(!raw.is_null(), "Leeres Sprachergebnis");
         let v: serde_json::Value =
@@ -196,6 +253,7 @@ impl Decoder {
             .unwrap_or("")
             .trim();
         if done {
+            self.quiet_samples = 0;
             self.idle_samples = 0;
             // Do not finalize a fragment while speech is still arriving
             // when the streaming pass has not identified a word.
@@ -268,6 +326,14 @@ impl Decoder {
         Ok(None)
     }
 }
+fn quick_control(words: &str) -> bool {
+    crate::intent::scroll(words).is_some()
+        || (words.split_whitespace().count() <= 6
+            && !words.starts_with("klick")
+            && !words.starts_with("drück")
+            && crate::media::Playback::parse(words).is_some())
+}
+
 fn resolve_transcript(stream: &str, final_text: &str) -> String {
     use crate::live::{Command, command};
     let normalized = final_text
@@ -301,7 +367,6 @@ impl Drop for Decoder {
     fn drop(&mut self) {
         unsafe {
             (self.free_rec)(self.recognizer);
-            (self.free_model)(self.model);
         }
     }
 }
@@ -521,7 +586,8 @@ fn listen(
     replies: mpsc::Receiver<String>,
     nano: bool,
 ) -> Result<()> {
-    let mut decoder = Decoder::with_nano(nano)?;
+    // Never hold the microphone startup behind the GPU warm-up mutex.
+    let mut decoder = Decoder::streaming(nano)?;
     if stop.try_recv().is_ok() {
         return Ok(());
     }
@@ -536,8 +602,15 @@ fn listen(
             .name("opendive-final-asr".into())
             .spawn(move || {
                 for u in queue {
-                    let decoded = crate::transcribe::recognize(&u.pcm)
-                        .map(|s| resolve_transcript(&u.words, &s));
+                    // Preserve recognition order. Only unambiguous bounded controls
+                    // may use a complete first-pass result. Never dispatch a partial.
+                    let decoded = if quick_control(&u.words) {
+                        Ok(u.words.clone())
+                    } else {
+                        crate::transcribe::prepare()
+                            .and_then(|_| crate::transcribe::recognize(&u.pcm))
+                            .map(|s| resolve_transcript(&u.words, &s))
+                    };
                     if results
                         .send((u.epoch, u.started, u.ended, decoded))
                         .is_err()
@@ -635,6 +708,28 @@ pub fn check_mic() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_controls_only() {
+        for t in [
+            "pausiere das video",
+            "spiel das video weiter",
+            "scroll wieder nach oben",
+        ] {
+            assert!(quick_control(t));
+        }
+        for t in [
+            "bestätigen",
+            "stopp",
+            "nicht pausieren",
+            "öffne musik",
+            "klicke auf pause",
+            "tippe pause",
+            "schreibe scroll runter",
+            "klick löschen",
+        ] {
+            assert!(!quick_control(t), "{t}");
+        }
+    }
     #[test]
     fn normalize_commands_and_keep_stops() {
         assert_eq!(

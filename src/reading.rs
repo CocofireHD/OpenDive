@@ -35,6 +35,9 @@ impl Reader {
         Ok(Self { engine, _apt: apt })
     }
     pub fn read(&self, image: &Shot) -> Result<Vec<Label>> {
+        self.lines(image, 96)
+    }
+    pub(crate) fn lines(&self, image: &Shot, limit: usize) -> Result<Vec<Label>> {
         let r = image.area;
         ensure!(
             r.w > 0 && r.h > 0 && image.bgra.len() == r.w as usize * r.h as usize * 4,
@@ -64,7 +67,7 @@ impl Reader {
                 continue;
             }
             let text = line.Text()?.to_string();
-            if text.trim().is_empty() || text.chars().count() > 96 {
+            if text.trim().is_empty() || text.chars().count() > limit {
                 continue;
             }
             let center = (

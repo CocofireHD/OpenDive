@@ -55,6 +55,7 @@ pub struct Dialogue {
     pending: Option<Instant>,
 }
 pub enum Request {
+    Display(crate::screens::Scope, String),
     Ask(String),
     Reply(&'static str),
     Local,
@@ -213,6 +214,9 @@ impl Dialogue {
             .pending
             .take()
             .is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+        if !literal && let Some(scope) = crate::screens::requested(t) {
+            return Request::Display(scope, raw.trim().to_owned());
+        }
         let explicit = if literal {
             Some(raw.trim())
         } else {
@@ -262,6 +266,12 @@ impl Dialogue {
             "meinen",
             "unser",
             "bildschirm",
+            "bildschirme",
+            "bildschirmen",
+            "monitor",
+            "monitore",
+            "monitoren",
+            "screens",
             "fenster",
             "passwort",
             "kennwort",
@@ -496,7 +506,7 @@ async fn download(client: &Client, base: &str, term: &str) -> Result<Vec<u8>> {
         .get(endpoint(base, term)?)
         .header(
             "User-Agent",
-            "OpenDive/0.8.1 (https://github.com/CocofireHD/OpenDive)",
+            "OpenDive/0.8.2 (https://github.com/CocofireHD/OpenDive)",
         )
         .timeout(Duration::from_secs(8))
         .send()
@@ -678,7 +688,7 @@ mod tests {
             "Schreibe suche im Web nach Katzen",
             "Wann startet mein Termin?",
             "Wann kommt meine E-Mail?",
-            "Was ist gerade auf dem Bildschirm?",
+            "Schreibe was ist gerade auf dem Bildschirm?",
             "Öffne YouTube",
             "Suche auf YouTube nach Katzen",
             "Suche nach Passwort",
@@ -699,6 +709,20 @@ mod tests {
         assert!(
             matches!(d.route("öffne den rechner",Mode::Explicit,true),Request::Ask(q) if q=="öffne den rechner")
         );
+    }
+    #[test]
+    fn display_is_local_even_offline() {
+        for mode in Mode::ALL {
+            let mut d = Dialogue::default();
+            assert!(matches!(
+                d.route("Was ist gerade auf dem Bildschirm?", mode, false),
+                Request::Display(crate::screens::Scope::Active, _)
+            ));
+            assert!(matches!(
+                d.route("Was ist auf meinen Monitoren?", mode, false),
+                Request::Display(crate::screens::Scope::All, _)
+            ));
+        }
     }
     #[test]
     fn direct_background_requests() {

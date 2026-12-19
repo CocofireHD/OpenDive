@@ -15,7 +15,15 @@ cargo build --release --locked
 
 You can skip both downloads for typed input. The first script installs Vosk and a German model for live partial transcripts. The second adds [Cohere Transcribe 2 (2B)](https://huggingface.co/ggml-org/cohere-transcribe-2.0-GGUF) for final recognition, with a pinned Windows llama.cpp runtime. Allow about 2.4 GB of disk space. For smaller machines, use `Get-Transcribe.ps1` for Nano instead. Both packs can coexist. Both scripts verify pinned downloads with SHA-256. The speech assets live in the speech directory beside the portable executable or at the root of a source checkout. Keep them together.
 
-The interface and voice commands currently target German. The assistant can also locate English labels. The gear opens settings. Text replies are the default. Spoken replies are optional. Press **Esc** during a task to stop. F8 toggles the microphone globally while the app runs. Ctrl + Alt + M remains available, with Shift added if that combination is taken. Settings show the registered shortcuts. Wait for “Hört zu” before speaking. Initial GPU setup can take tens of seconds, particularly while another model is running.
+The interface and voice commands currently target German. The assistant can also locate English labels. The gear opens settings. Text replies are the default. Spoken replies are optional. Press **Esc** during a task to stop. F8 toggles the microphone globally while the app runs. Ctrl + Alt + M remains available, with Shift added if that combination is taken. Settings show the registered shortcuts. Wait for “Hört zu” before speaking. The streaming decoder and GPU model warm up in the background. Short playback and scrolling commands can use a finalized streaming transcript while the larger model loads. Other requests can still take longer during startup.
+
+## Playback, scrolling and screen questions
+
+Press **F8** while the player is in front. In **Automatik**, say “Pausiere das Video”, “Spiel das Video weiter”, “Scrolle mal bitte runter” or “Scroll wieder nach oben”. These commands bypass the chat model. OpenDive checks for a unique directional player button and can also use a matching Windows media session. Hidden controls, multiple media sessions and custom players can prevent playback control. Scrolling targets a scrollable region under the pointer or a visible scroll area. Apps can ignore wheel input.
+
+“Klicke auf Einstellungen” requests a click. “Zeig mir Einstellungen” highlights the control. Automatic clicks require a verified target and a supported action. Uncertain actions can require confirmation. **Nur zeigen** is read-only.
+
+Ask “Was steht auf meinem Bildschirm?”, “Was siehst du auf dem zweiten Monitor?” or “Analysiere beide Bildschirme”. A single explicit display question captures the visible monitor once, including other visible apps. Numbering runs from left to right. Windows OCR reads the text. If selected, a local non-cloud Ollama model can summarize it. In image mode, it can also receive downscaled images. Without a local model you get a text excerpt. Display answers never trigger actions. Hide sensitive content before asking. Protected video and some hardware overlays can appear blank.
 
 ## Search the web
 
@@ -66,7 +74,7 @@ ollama pull qwen3.5:4b
 
 Restart OpenDive after benchmarking. The script compares up to five installed candidates on 12 synthetic German control-selection requests. It excludes warm-up and records hits, average server duration, prefill and generation time. It does not capture your screen. The local profile is tied to model digests. The profile measures a small task sample. Actual performance depends on screen complexity, model load time, context length, drivers and free memory.
 
-At startup OpenDive checks the local Ollama catalog on port 11434. It uses dedicated video memory and available RAM to filter known model families. Among measured candidates, it prefers higher accuracy and then lower latency. With no suitable measurements it may suggest an unmeasured model by size. With no suitable model it starts in Windows-only mode. Set **OPENDIVE_OFFLINE=1** to skip discovery and disable background web searches. This setting does not block explicit website requests or manually selected providers. No weights are pulled on startup.
+At startup OpenDive checks the local Ollama catalog on port 11434. It uses dedicated video memory and available RAM to filter known model families. Among measured candidates, it prefers higher accuracy and then lower latency. With no suitable measurements it may suggest an unmeasured model by size. If the memory budget rules out every candidate, OpenDive checks for an already GPU-resident model with a matching local name and digest. With no suitable model it starts in Windows-only mode. Set **OPENDIVE_OFFLINE=1** to skip discovery and disable background web searches. This setting does not block explicit website requests or manually selected providers. No weights are pulled on startup.
 
 ## Speech and context
 

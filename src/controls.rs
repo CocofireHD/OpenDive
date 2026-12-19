@@ -75,6 +75,11 @@ fn watch(url: &str) -> Option<String> {
     .then(|| id.into())
 }
 impl Control {
+    pub fn playback(&self) -> Option<crate::media::Playback> {
+        (self.role == "button")
+            .then(|| crate::media::Playback::button(&self.name))
+            .flatten()
+    }
     pub fn label(&self) -> Label {
         Label {
             text: self.name.clone(),
@@ -95,7 +100,7 @@ impl Control {
 pub async fn snapshot(t: Target, videos: bool) -> Result<Vec<Control>> {
     tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        tokio::task::spawn_blocking(move || scan(t, videos)),
+        tokio::task::spawn_blocking(move || scan(t, videos, false)),
     )
     .await??
 }
@@ -120,7 +125,14 @@ pub async fn ordinal(t: Target, s: Selector) -> Result<Control> {
         "Zu wenige passende Elemente sichtbar. Scrolle zur gewünschten Stelle."
     })
 }
-fn scan(t: Target, videos: bool) -> Result<Vec<Control>> {
+pub async fn buttons(t: Target) -> Result<Vec<Control>> {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(650),
+        tokio::task::spawn_blocking(move || scan(t, false, true)),
+    )
+    .await??
+}
+fn scan(t: Target, videos: bool, buttons: bool) -> Result<Vec<Control>> {
     t.check()?;
     let lookup = Lookup::new()?;
     let api = &lookup.api;
@@ -140,8 +152,12 @@ fn scan(t: Target, videos: bool) -> Result<Vec<Control>> {
         let condition = |kind: UIA_CONTROLTYPE_ID| {
             api.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))
         };
-        let mut filter = condition(roles[0].0)?;
-        if !videos {
+        let mut filter = condition(if buttons {
+            UIA_ButtonControlTypeId
+        } else {
+            roles[0].0
+        })?;
+        if !videos && !buttons {
             for (k, _) in &roles[1..] {
                 filter = api.CreateOrCondition(&filter, &condition(*k)?)?;
             }
