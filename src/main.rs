@@ -420,6 +420,11 @@ impl App {
                             );
                         }
                     }
+                    Command::Submit(_) if live::crosses_focus_change(started, live.changed_at) => {
+                        self.finish(
+                            "Das Fenster hat während der Eingabe gewechselt. Bitte wiederholen.",
+                        );
+                    }
                     Command::Submit(mut instruction) => {
                         if live.template.model.as_ref().is_some_and(|model| {
                             model.provider == model::Provider::Ollama
@@ -700,6 +705,7 @@ impl App {
                 target,
                 template,
                 reviewed: None,
+                changed_at: None,
                 prior: None,
                 cache: None,
                 requests: 0,
@@ -743,8 +749,30 @@ impl App {
     }
 
     fn check(&mut self) -> Result<()> {
-        if let Some(live) = &self.live {
-            if (live.ready || self.panel.mode != ui::AUTO)
+        if let Some(live) = &mut self.live {
+            // A fresh local request can follow an idle foreground change.
+            // Never transfer a pending click, partial utterance or remote scope.
+            if self.panel.mode == ui::AUTO && self.running.is_none() && live.follows_focus() {
+                let next = Target::foreground().ok();
+                let changed = match (live.target, next) {
+                    (Some(a), Some(b)) => !a.same_window(b),
+                    (None, None) => false,
+                    _ => true,
+                };
+                if changed {
+                    live.changed_at = Some(Instant::now());
+                    live.target = next;
+                    live.cache = None;
+                    live.prior = None;
+                    let message = next
+                        .and_then(|t| opendive::apps::process_of(t.hwnd))
+                        .map_or_else(
+                            || "Nenne die App, mit der wir arbeiten.".to_string(),
+                            |n| format!("{} ist aktiv.", flow::display(&n)),
+                        );
+                    self.panel.live("Hört zu", &message, None);
+                }
+            } else if (live.ready || self.panel.mode != ui::AUTO)
                 && let Some(source) = live.target
                 && !live.flow.as_ref().is_some_and(|p| p.switch.is_some())
             {

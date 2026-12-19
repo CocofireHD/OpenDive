@@ -205,8 +205,13 @@ impl Session {
             );
             return Ok(());
         }
+        let read_only = self.task.preview_only
+            || matches!(
+                crate::intent::parse(&self.task.instruction),
+                crate::intent::Intent::Label { guide: true, .. }
+            );
         ensure!(
-            cursor()? == self.origin,
+            read_only || cursor()? == self.origin,
             "Maus bewegt. Du hast wieder die Kontrolle."
         );
         self.target.check()

@@ -53,7 +53,7 @@ Audio stays on the PC. A model request can include the instruction, previous ste
 
 ## Scope
 
-OpenDive uses bounded task plans, Windows accessibility information, OCR and optional model inference. It can switch between uniquely identified windows, start selected applications, show suggestions, scroll, click and dictate. It checks the active window and target before acting. Automatic mode handles verified navigation and some routine actions directly. Other actions need review. Moving the mouse interrupts execution. A highlighted suggestion remains available while you move toward it.
+OpenDive uses bounded task plans, Windows accessibility information, OCR and optional model inference. It can switch between uniquely identified windows, start selected applications, show suggestions, scroll, click and dictate. It checks the active window and target before acting. Automatic mode handles verified navigation and some routine actions directly. Other actions need review. Moving the mouse interrupts execution. In local automatic voice mode you can switch windows between requests. A highlighted suggestion remains available while you move toward it.
 
 This is experimental software. Not every app exposes controls, and a model can select the wrong one. Windows may block foreground activation, elevated windows and global shortcuts. Password managers, payments, security dialogs and unattended high-impact actions are outside the intended use. Keep the desktop supervised.
 

@@ -14,7 +14,7 @@ OpenDive uses native Win32 windows, system hotkeys, UI Automation and Windows OC
 
 The first two shortcuts try an additional Shift modifier when occupied. Settings show the registered combinations. Avoid running multiple copies.
 
-The bar follows the foreground monitor during a task. A click-through marker and caption leave the app underneath interactive. A temporary mouse hook detects clicks and scrolling only while a read-only marker is shown. It passes input through and stores no coordinates or click history. The marker also times out after one minute.
+The bar follows the foreground monitor during a task. In automatic local voice mode, switching windows between requests clears the previous target and cached text. A request that began before the switch cannot be applied to the new window. Active actions and remote providers keep the original window boundary. A click-through marker and caption leave the app underneath interactive. A temporary mouse hook detects clicks and scrolling only while a read-only marker is shown. It passes input through and stores no coordinates or click history. The marker also times out after one minute.
 
 ## Windows and applications
 

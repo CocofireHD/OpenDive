@@ -9,12 +9,30 @@ pub struct Live {
     pub target: Option<Target>,
     pub template: Task,
     pub reviewed: Option<Instant>,
+    pub changed_at: Option<Instant>,
     pub prior: Option<String>,
     pub cache: Option<crate::session::Warm>,
 
     pub requests: usize,
     pub flow: Option<Plan>,
     pub speaking: Option<String>,
+}
+impl Live {
+    pub fn follows_focus(&self) -> bool {
+        !self.typed
+            && self.ready
+            && self.flow.is_none()
+            && self.reviewed.is_none()
+            && !self.template.preview_only
+            && self.speaking.is_none()
+            && self.template.model.as_ref().is_none_or(|m| {
+                m.provider == crate::model::Provider::Ollama
+                    && !m.name.to_lowercase().contains("cloud")
+            })
+    }
+}
+pub fn crosses_focus_change(started: Instant, changed: Option<Instant>) -> bool {
+    changed.is_some_and(|at| started <= at)
 }
 type Planner =
     tokio::sync::oneshot::Receiver<anyhow::Result<std::collections::VecDeque<crate::flow::Step>>>;
@@ -126,6 +144,20 @@ mod tests {
             Command::Submit("Tippe \"bestätigen\"".into())
         );
         assert_eq!(command("shop"), Command::Stop);
+    }
+    #[test]
+    fn no_retargeting_in_flight() {
+        let now = Instant::now();
+        assert!(!crosses_focus_change(now, None));
+        assert!(crosses_focus_change(now, Some(now)));
+        assert!(crosses_focus_change(
+            now,
+            Some(now + std::time::Duration::from_secs(1))
+        ));
+        assert!(!crosses_focus_change(
+            now + std::time::Duration::from_secs(1),
+            Some(now)
+        ));
     }
     #[test]
     fn natural_commands() {
