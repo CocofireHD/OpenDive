@@ -177,7 +177,99 @@ fn areas(scope: Scope) -> Result<Vec<(usize, Bounds)>> {
     );
     Ok(chosen)
 }
-fn capture(scope: Scope, vision: bool) -> Result<(Vec<String>, Vec<String>)> {
+fn relevant(lines: &[crate::reading::Label], question: &str, limit: usize) -> String {
+    let q = crate::voice::clean(question);
+    let terms: std::collections::HashSet<_> = q
+        .split_whitespace()
+        .filter(|w| {
+            w.len() >= 4
+                && !matches!(
+                    *w,
+                    "meinen"
+                        | "meinem"
+                        | "meine"
+                        | "mein"
+                        | "bildschirm"
+                        | "bildschirmen"
+                        | "monitor"
+                        | "monitoren"
+                        | "screen"
+                        | "steht"
+                        | "neben"
+                        | "welcher"
+                        | "welche"
+                        | "welches"
+                        | "welchen"
+                        | "bitte"
+                        | "nenne"
+                        | "siehst"
+                        | "beschreibe"
+                        | "lies"
+                        | "dort"
+                        | "sichtbar"
+                        | "zeige"
+                        | "deinem"
+                        | "analysiere"
+                        | "diesem"
+                        | "gerade"
+                        | "jetzt"
+                        | "kannst"
+                        | "erkennen"
+                )
+        })
+        .collect();
+    // Preserve reading order within each excerpt. Include adjacent lines
+    // when OCR split the label and its value into different boxes.
+    let mut ranked: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let text = crate::voice::clean(&l.text);
+            let tokens: std::collections::HashSet<_> = text.split_whitespace().collect();
+            let hits = terms.intersection(&tokens).count();
+            (hits > 0).then_some((std::cmp::Reverse(hits), i))
+        })
+        .collect();
+    ranked.sort();
+    let mut selected = vec![false; lines.len()];
+    let mut text = String::new();
+    let mut remaining = limit;
+    for i in ranked
+        .iter()
+        .take(5)
+        .flat_map(|(_, i)| i.saturating_sub(1)..=(*i + 1).min(lines.len() - 1))
+        .chain(0..lines.len())
+    {
+        if selected[i] {
+            continue;
+        }
+        selected[i] = true;
+        if !text.is_empty() {
+            text.push_str(" | ");
+        }
+        text.extend(lines[i].text.chars().take(remaining));
+        remaining = remaining.saturating_sub(3 + lines[i].text.chars().count());
+        if remaining == 0 {
+            break;
+        }
+    }
+    text
+}
+
+fn grounded_numbers(answer: &str, rows: &[String]) -> bool {
+    let evidence = rows.join(" ").replace(',', ".");
+    let a = answer.replace(',', ".");
+    a.split(|c: char| !c.is_ascii_digit() && c != '.')
+        .map(|s| s.trim_matches('.'))
+        .filter(|n| !n.is_empty())
+        .all(|n| {
+            evidence
+                .split(|c: char| !c.is_ascii_digit() && c != '.')
+                .any(|v| v.trim_matches('.') == n)
+        })
+}
+
+fn capture(scope: Scope, vision: bool, question: &str) -> Result<(Vec<String>, Vec<String>)> {
     let displays = areas(scope)?;
     let limit = (3700 / displays.len()).min(2800);
     let reader = Reader::new().ok();
@@ -223,11 +315,7 @@ fn capture(scope: Scope, vision: bool) -> Result<(Vec<String>, Vec<String>)> {
             .as_ref()
             .and_then(|r| r.lines(sample.as_ref().unwrap_or(&shot), 400).ok())
             .unwrap_or_default();
-        let text = lines
-            .iter()
-            .map(|l| l.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" | ");
+        let text = relevant(&lines, question, limit);
         let text = if text.is_empty() {
             "Kein lesbarer Text".to_owned()
         } else {
@@ -247,10 +335,15 @@ pub async fn answer(
     let local = model
         .filter(|m| m.provider == Provider::Ollama && !m.name.to_lowercase().contains("cloud"));
     let vision = images && local.is_some();
-    let (rows, pictures) = tokio::task::spawn_blocking(move || capture(scope, vision)).await??;
+    let question = q.to_owned();
+    let (rows, pictures) =
+        tokio::task::spawn_blocking(move || capture(scope, vision, &question)).await??;
     if let Some(m) = local
         && let Ok(a) = m.describe_displays(http, q, &rows, pictures).await
     {
+        if !vision && !grounded_numbers(&a, &rows) {
+            return Ok("Ich konnte die Zahl im sichtbaren Text nicht verifizieren. Bitte den Bereich vergrößern.".into());
+        }
         return Ok(a);
     }
     let max = 195 / rows.len();
@@ -264,6 +357,26 @@ pub async fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rank_and_verify() {
+        let labels = [
+            "Unrelated content ".repeat(100),
+            "Release".into(),
+            "Build ID".into(),
+            "Atlas 938".into(),
+        ]
+        .map(|text| crate::reading::Label {
+            text,
+            center: (0, 0),
+        });
+        let text = relevant(&labels, "Welche Build ID steht auf meinem Bildschirm?", 100);
+        assert!(text.contains("Atlas 938"));
+        let rows = [text];
+        assert!(!grounded_numbers("Version 38", &rows));
+        assert!(grounded_numbers("Atlas 938.", &rows));
+        assert!(!grounded_numbers("Version 312.56", &rows));
+        assert!(relevant(&[], "Welche Angaben?", 75).is_empty());
+    }
     #[test]
     fn scope_only_on_explicit_read() {
         for s in [
