@@ -1,0 +1,230 @@
+//! Match only top-level app processes requested by the user. No desktop
+//! screenshots or list of windows are sent to providers.
+use crate::target::Target;
+use anyhow::{Result, bail, ensure};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HWND},
+    System::{SystemInformation::GetSystemDirectoryW, Threading::*},
+    UI::WindowsAndMessaging::*,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub hwnd: isize,
+    pub pid: u32,
+}
+fn process(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buffer = [0u16; 1024];
+        let mut n = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buffer.as_mut_ptr(), &mut n);
+        CloseHandle(h);
+        if ok == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buffer[..n as usize]);
+        Some(
+            std::path::Path::new(&path)
+                .file_stem()?
+                .to_str()?
+                .to_lowercase(),
+        )
+    }
+}
+pub fn process_of(hwnd: isize) -> Option<String> {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd as _, &mut pid);
+    }
+    process(pid)
+}
+pub fn candidates(name: &str) -> Vec<Window> {
+    unsafe extern "system" fn collect(h: HWND, param: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(h) == 0
+                || GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as isize != 0
+                || !GetWindow(h, GW_OWNER).is_null()
+                || GetWindowTextLengthW(h) == 0
+                || h == GetShellWindow()
+            {
+                return 1;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid != std::process::id() && pid != 0 {
+                (*(param as *mut Vec<Window>)).push(Window {
+                    hwnd: h as isize,
+                    pid,
+                });
+            }
+            1
+        }
+    }
+    let mut list = Vec::<Window>::new();
+    unsafe {
+        EnumWindows(Some(collect), (&mut list as *mut Vec<Window>) as isize);
+    }
+    list.retain(|w| {
+        let Some(exe) = process(w.pid) else {
+            return false;
+        };
+        if exe == "applicationframehost" {
+            if !matches!(name, "calculator" | "systemsettings") {
+                return false;
+            }
+            let mut title = [0u16; 100];
+            let n = unsafe { GetWindowTextW(w.hwnd as _, title.as_mut_ptr(), 100) };
+            return crate::flow::app_name(
+                &String::from_utf16_lossy(&title[..n as usize]).to_lowercase(),
+            ) == name;
+        }
+        let exe = match exe.as_str() {
+            "calculatorapp" => "calculator",
+            "paint" => "mspaint",
+            _ => &exe,
+        };
+        exe == name || (name == "paint" && exe == "mspaint")
+    });
+    list
+}
+fn launch(name: &str) -> Result<()> {
+    let program = match name {
+        "notepad" => "notepad.exe",
+        "calculator" => "calc.exe",
+        "mspaint" | "paint" => "mspaint.exe",
+        _ => bail!("Öffne {name} zuerst. Kein eindeutiges App-Fenster gefunden."),
+    };
+    let mut dir = [0u16; 1024];
+    let len = unsafe { GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) } as usize;
+    ensure!(
+        len > 0 && len < dir.len(),
+        "Windows-Systemordner unbekannt."
+    );
+    let dir = std::path::PathBuf::from(String::from_utf16(&dir[..len])?);
+    std::process::Command::new(dir.join(program)).spawn()?;
+    Ok(())
+}
+pub struct Switch {
+    pub name: String,
+    next: Instant,
+    until: Instant,
+    requested: Option<Window>,
+    launched: bool,
+    stable: Option<Target>,
+    attempts: u8,
+    restoring: bool,
+    pub needs_focus: bool,
+}
+impl Switch {
+    pub fn new(name: String) -> Self {
+        Self {
+            name,
+            next: Instant::now(),
+            until: Instant::now() + Duration::from_secs(8),
+            requested: None,
+            launched: false,
+            stable: None,
+            attempts: 0,
+            restoring: false,
+            needs_focus: false,
+        }
+    }
+    pub fn poll(&mut self, old: Option<Target>) -> Result<Option<Target>> {
+        let now = Instant::now();
+        ensure!(
+            now < self.until,
+            "Fensterwechsel abgebrochen. Aktiviere {} und versuche es erneut.",
+            self.name
+        );
+        if now < self.next {
+            return Ok(None);
+        }
+        self.next = now + Duration::from_millis(100);
+        let windows = candidates(&self.name);
+        let selected = select(&windows, self.requested, &self.name)?;
+        let current = Target::foreground().ok();
+        if let Some(w) = selected {
+            if let Some(t) = current
+                && t.hwnd == w.hwnd
+                && t.pid == w.pid
+            {
+                self.needs_focus = false;
+                self.requested = Some(w);
+                if self.stable == Some(t) {
+                    return Ok(Some(t));
+                }
+                self.stable = Some(t);
+                return Ok(None);
+            }
+            ensure!(
+                self.stable.is_none(),
+                "Fokus beim Wechsel verloren. Gestoppt."
+            );
+            ensure!(
+                old.is_none()
+                    || current.is_none_or(|t| old.is_some_and(|prev| t.same_window(prev))),
+                "Anderes Fenster aktiv. Angehalten."
+            );
+            self.requested = Some(w);
+            if unsafe { IsIconic(w.hwnd as _) } != 0 {
+                if !self.restoring {
+                    unsafe {
+                        ShowWindowAsync(w.hwnd as _, SW_RESTORE);
+                    }
+                    self.restoring = true;
+                }
+                return Ok(None);
+            }
+            // Normal Windows activation only. Allow time for restoration and
+            // an asynchronous foreground change, with one bounded retry.
+            if self.attempts < 2 {
+                unsafe {
+                    SetForegroundWindow(w.hwnd as _);
+                }
+                self.attempts += 1;
+                self.next = now + Duration::from_millis(240);
+            } else {
+                self.needs_focus = true;
+            }
+        } else if !self.launched && self.requested.is_none() {
+            if let Some(source) = old {
+                source.check()?;
+            }
+            launch(&self.name)?;
+            self.launched = true;
+        }
+        Ok(None)
+    }
+}
+
+fn select(windows: &[Window], previous: Option<Window>, name: &str) -> Result<Option<Window>> {
+    ensure!(
+        windows.len() <= 1,
+        "Mehrere Fenster von {name}. Bitte nur eines offen lassen."
+    );
+    let chosen = windows.first().copied();
+    ensure!(
+        previous.is_none() || chosen == previous,
+        "Zielfenster hat gewechselt."
+    );
+    Ok(chosen)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ambiguous_and_recycled_windows_stop() {
+        let w = Window { hwnd: 10, pid: 100 };
+        let recycled = Window { pid: 101, ..w };
+        assert_eq!(select(&[w], None, "x").unwrap(), Some(w));
+        assert!(select(&[w, recycled], None, "x").is_err());
+        assert!(select(&[recycled], Some(w), "x").is_err());
+        assert!(select(&[], Some(w), "x").is_err());
+        assert_eq!(select(&[w], Some(w), "x").unwrap(), Some(w));
+    }
+}

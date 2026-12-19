@@ -1,0 +1,9 @@
+/target/
+/dist/
+*.log
+.env
+*.local
+/.vs/
+
+/targetmodels/
+/speech/

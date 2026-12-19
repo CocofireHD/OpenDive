@@ -1,0 +1,1458 @@
+//! Native Win32 UI. Messages about work are posted to the outer loop, so
+//! synchronous notifications from child controls never re-enter session state.
+use crate::hotkeys::Binding;
+use crate::model::PROVIDERS;
+use anyhow::{Result, ensure};
+use std::{
+    ptr::{null, null_mut},
+    sync::OnceLock,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetFocus};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{Controls::*, HiDpi::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
+
+pub const CONTROL: u32 = WM_APP + 1;
+pub const ARM: usize = 202;
+pub const FOLLOW: usize = 203;
+pub const PICK: u32 = WM_APP + 3;
+pub const EDIT: usize = 101;
+const MODEL: usize = 102;
+const STATUS: usize = 103;
+const SECRET: usize = 104;
+const URL: usize = 105;
+pub const PROVIDER: usize = 204;
+pub const FORMAT: usize = 205;
+pub const GUIDE: usize = 210;
+pub const ACT: usize = 211;
+pub const VOICE: usize = 212;
+const TARGET: usize = 215;
+const KEY_HINT: usize = 219;
+const MINIMIZE: usize = 213;
+const CLOSE: usize = 214;
+pub const SETTINGS: usize = 216;
+pub const REPLIES: usize = 217;
+pub const AUTO: usize = 218;
+const W: i32 = 552;
+const H: i32 = 188;
+const BG: u32 = 0x181818;
+const FIELD: u32 = 0x252525;
+const INK: u32 = 0xfafafa;
+const MUTE: u32 = 0xb3b3b3;
+const MINT: u32 = 0xf8f8f8;
+const DIM: u32 = 0x393939;
+const ACCENT: u32 = 0xffc28c;
+const MID: u32 = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
+
+fn has_key(choice: usize) -> bool {
+    choice > 0 && (PROVIDERS[choice - 1].key().is_some() || choice == PROVIDERS.len())
+}
+fn extra(choice: usize, expanded: bool) -> i32 {
+    if !expanded {
+        0
+    } else if choice == 0 {
+        173
+    } else if choice == PROVIDERS.len() {
+        271
+    } else {
+        204
+    }
+}
+fn px(n: i32) -> i32 {
+    static DPI: OnceLock<i32> = OnceLock::new();
+    let dpi = *DPI.get_or_init(|| unsafe { GetDpiForSystem() as i32 });
+    (n * dpi + 48) / 96
+}
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
+    RECT {
+        left: px(x),
+        top: px(y),
+        right: px(x + w),
+        bottom: px(y + h),
+    }
+}
+fn text(hwnd: HWND) -> String {
+    unsafe {
+        let mut buf = vec![0; GetWindowTextLengthW(hwnd).clamp(0, 4096) as usize + 1];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) as usize;
+        String::from_utf16_lossy(&buf[..n])
+    }
+}
+fn font(height: i32, weight: i32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -px(height),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            w!("Segoe UI"),
+        )
+    }
+}
+fn fill(dc: HDC, r: RECT, c: u32, round: i32) {
+    unsafe {
+        let old = SelectObject(dc, GetStockObject(DC_BRUSH));
+        let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        SetDCBrushColor(dc, c);
+        RoundRect(
+            dc,
+            r.left,
+            r.top,
+            r.right + 1,
+            r.bottom + 1,
+            px(round),
+            px(round),
+        );
+        SelectObject(dc, old);
+        SelectObject(dc, pen);
+    }
+}
+fn label(dc: HDC, mut r: RECT, s: &str, style: (i32, i32, u32), flags: u32) {
+    unsafe {
+        let f = font(style.0, style.1);
+        let old = SelectObject(dc, f);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, style.2);
+        DrawTextW(dc, wide(s).as_ptr(), -1, &mut r, flags | DT_NOPREFIX);
+        SelectObject(dc, old);
+        DeleteObject(f);
+    }
+}
+fn icon(dc: HDC, r: RECT, glyph: &str, size: i32, color: u32) {
+    unsafe {
+        let font = CreateFontW(
+            -px(size),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            w!("Segoe Fluent Icons"),
+        );
+        let old = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, color);
+        let mut r = r;
+        DrawTextW(
+            dc,
+            wide(glyph).as_ptr(),
+            -1,
+            &mut r,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+        );
+        SelectObject(dc, old);
+        DeleteObject(font);
+    }
+}
+fn waves(dc: HDC, x: i32, y: i32, level: u8, live: bool) {
+    for (i, h) in [7, 15, 22, 12, 18, 9].into_iter().enumerate() {
+        let n = if live {
+            h * (8 + level as i32) / 48 + 4
+        } else {
+            h
+        };
+        let n = n.min(39);
+        fill(
+            dc,
+            rect(x + i as i32 * 5, y - n / 2, 3, n),
+            if live { ACCENT } else { INK },
+            3,
+        );
+    }
+}
+fn draw_panel(h: HWND, dc: HDC) {
+    let state = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as usize;
+    let choice = state & 255;
+    let expanded = state & 512 != 0;
+    let offset = extra(choice, expanded);
+    let muted = (13, 400, MUTE);
+    fill(dc, rect(0, 0, W, H + offset), BG, 0);
+    waves(dc, 21, 26, 0, false);
+    label(dc, rect(58, 8, 105, 34), "OpenDive", (17, 630, INK), MID);
+    if state & 8192 != 0 && state & 1024 == 0 {
+        label(
+            dc,
+            rect(174, 11, 220, 29),
+            if state & 16384 != 0 {
+                "Mikrofon   Strg + Alt + ⇧ + M"
+            } else {
+                "Mikrofon   Strg + Alt + M"
+            },
+            muted,
+            MID,
+        );
+    } else if state & 4096 != 0 && state & 1024 == 0 {
+        label(
+            dc,
+            rect(174, 11, 205, 29),
+            if state & 32768 != 0 {
+                "Strg + Alt + ⇧ + D"
+            } else {
+                "Strg + Alt + D"
+            },
+            muted,
+            MID,
+        );
+    }
+    let focus = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+    let field = |id, x, y, w, height| {
+        fill(
+            dc,
+            rect(x, y, w, height),
+            if focus == unsafe { GetDlgItem(h, id as i32) } {
+                0x665c54
+            } else {
+                DIM
+            },
+            18,
+        );
+        fill(dc, rect(x + 1, y + 1, w - 2, height - 2), FIELD, 16);
+    };
+    field(EDIT, 14, 52, W - 28, 62);
+    if expanded {
+        fill(dc, rect(20, 163, W - 40, 1), DIM, 0);
+        if choice > 0 {
+            let key = has_key(choice);
+            let custom = choice == PROVIDERS.len();
+            if custom {
+                label(
+                    dc,
+                    rect(22, 213, 480, 22),
+                    "Basis-URL für Chat Completions",
+                    muted,
+                    MID,
+                );
+                field(URL, 18, 240, 516, 37);
+            }
+            let y = if custom { 280 } else { 213 };
+            label(dc, rect(22, y, 210, 22), "Modell-ID", muted, MID);
+            field(MODEL, 18, y + 27, if key { 250 } else { 516 }, 37);
+            if key {
+                let configured = PROVIDERS[choice - 1]
+                    .key()
+                    .is_some_and(|k| std::env::var(k).is_ok_and(|s| !s.trim().is_empty()));
+                label(
+                    dc,
+                    rect(287, y, 247, 22),
+                    if configured {
+                        "API-Key aus Umgebung"
+                    } else if custom {
+                        "API-Key (optional)"
+                    } else {
+                        "API-Key für diese Sitzung"
+                    },
+                    muted,
+                    MID,
+                );
+                field(SECRET, 282, y + 27, 252, 37);
+            }
+        } else {
+            label(
+                dc,
+                rect(22, 172, 510, 24),
+                "„Öffne den Editor und schreibe Hallo Welt“",
+                (14, 500, INK),
+                MID,
+            );
+            label(
+                dc,
+                rect(22, 200, 510, 21),
+                "Automatik führt einfache Sprachaufträge selbstständig aus.",
+                muted,
+                MID,
+            );
+            label(
+                dc,
+                rect(22, 223, 510, 21),
+                "Bei unklaren Aktionen fragt OpenDive nach. „Abbrechen“ stoppt den Auftrag.",
+                muted,
+                MID,
+            );
+        }
+    }
+}
+
+fn draw_button(d: &DRAWITEMSTRUCT, state: usize) {
+    let dc = d.hDC;
+    let id = d.CtlID as usize;
+    let mut r = d.rcItem;
+    let control = matches!(id, ARM | VOICE);
+    let top = matches!(id, SETTINGS | CLOSE | MINIMIZE);
+    let base = if control { FIELD } else { BG };
+    fill(dc, r, base, 0);
+    let down = d.itemState & ODS_SELECTED != 0;
+    let focused = d.itemState & ODS_FOCUS != 0;
+    let bg = if down {
+        DIM
+    } else if id == VOICE {
+        INK
+    } else if id == ARM {
+        0x444444
+    } else if id == SETTINGS && state & 512 != 0 {
+        FIELD
+    } else if top || id == PROVIDER || id == ACT {
+        base
+    } else {
+        FIELD
+    };
+    let fg = if bg == INK {
+        BG
+    } else if control || id == ACT || id == PROVIDER {
+        INK
+    } else {
+        MUTE
+    };
+    let round = if control { 40 } else { 12 };
+    if focused {
+        fill(dc, r, ACCENT, round);
+        unsafe {
+            InflateRect(&mut r, -px(2), -px(2));
+        }
+    }
+    fill(dc, r, bg, round);
+    if top || control {
+        let glyph = match id {
+            MINIMIZE => "\u{e921}",
+            CLOSE => "\u{e8bb}",
+            SETTINGS => "\u{e713}",
+            VOICE => "\u{e720}",
+            _ => "\u{e74a}",
+        };
+        icon(
+            dc,
+            r,
+            glyph,
+            if control {
+                19
+            } else if id == SETTINGS {
+                17
+            } else {
+                13
+            },
+            fg,
+        );
+    } else {
+        let name = text(d.hwndItem);
+        if id == ACT || id == PROVIDER {
+            icon(
+                dc,
+                rect(2, 0, 22, 34),
+                if id == PROVIDER {
+                    if state & 255 == 0 {
+                        "\u{e7f8}"
+                    } else {
+                        "\u{e753}"
+                    }
+                } else if state & 256 != 0 {
+                    "\u{e7c9}"
+                } else {
+                    "\u{e721}"
+                },
+                15,
+                MUTE,
+            );
+            r.left += px(29);
+        } else {
+            r.left += px(12);
+        }
+        icon(
+            dc,
+            RECT {
+                left: r.right - px(26),
+                ..r
+            },
+            "\u{e70d}",
+            10,
+            MUTE,
+        );
+        r.right -= px(24);
+        label(dc, r, &name, (14, 500, fg), MID);
+    }
+}
+
+unsafe extern "system" fn input_proc(
+    h: HWND,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    unsafe {
+        let result = windows_sys::Win32::UI::Shell::DefSubclassProc(h, msg, wp, lp);
+        if matches!(msg, WM_PAINT | WM_PRINTCLIENT) && GetWindowTextLengthW(h) == 0 {
+            let own = msg == WM_PAINT && wp == 0;
+            let dc = if own { GetDC(h) } else { wp as HDC };
+            if !dc.is_null() {
+                let mut r = RECT::default();
+                GetClientRect(h, &mut r);
+                r.left += px(3);
+                label(
+                    dc,
+                    r,
+                    "Sprich oder tippe deinen Auftrag …",
+                    (17, 400, 0xa6a6a6),
+                    MID,
+                );
+                if own {
+                    ReleaseDC(h, dc);
+                }
+            }
+        }
+        result
+    }
+}
+unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(h, &mut ps);
+                draw_panel(h, dc);
+                EndPaint(h, &ps);
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_PRINTCLIENT => {
+                draw_panel(h, wp as HDC);
+                0
+            }
+            WM_LBUTTONDOWN if ((lp >> 16) as i16 as i32) < px(57) => {
+                ReleaseCapture();
+                SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0)
+            }
+            WM_COMMAND => {
+                let id = wp & 65535;
+                let code = wp >> 16;
+                if code == 0 {
+                    match id {
+                        CLOSE => {
+                            PostMessageW(h, WM_CLOSE, 0, 0);
+                        }
+                        MINIMIZE => {
+                            ShowWindow(h, SW_MINIMIZE);
+                        }
+                        _ => {
+                            PostMessageW(h, CONTROL, id, 0);
+                        }
+                    }
+                } else if matches!(id, EDIT | SECRET | MODEL | URL) {
+                    if code == EN_SETFOCUS as usize || code == EN_KILLFOCUS as usize {
+                        InvalidateRect(h, null(), 0);
+                    }
+                    if id == EDIT && code == EN_CHANGE as usize {
+                        InvalidateRect(lp as HWND, null(), 1);
+                    }
+                    if id == URL && code == EN_CHANGE as usize {
+                        SetWindowTextW(GetDlgItem(h, SECRET as i32), w!(""));
+                    }
+                }
+                0
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
+                let dc = wp as HDC;
+                let status = [STATUS as i32, TARGET as i32, KEY_HINT as i32]
+                    .contains(&GetDlgCtrlID(lp as HWND));
+                let bg = if status { BG } else { FIELD };
+                SetTextColor(dc, if status { MUTE } else { INK });
+                SetBkColor(dc, bg);
+                SetDCBrushColor(dc, bg);
+                GetStockObject(DC_BRUSH) as isize
+            }
+            WM_DRAWITEM => {
+                let d = &*(lp as *const DRAWITEMSTRUCT);
+                let state = GetWindowLongPtrW(h, GWLP_USERDATA) as usize;
+                draw_button(d, state);
+                1
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(h, msg, wp, lp),
+        }
+    }
+}
+
+unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    unsafe {
+        match msg {
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+            WM_NCHITTEST if GetWindowLongPtrW(h, GWLP_USERDATA) != 0 => HTCLIENT as isize,
+            WM_NCHITTEST => HTTRANSPARENT as isize,
+            WM_LBUTTONUP if GetWindowLongPtrW(h, GWLP_USERDATA) != 0 => {
+                let x = lp as i16 as i32;
+                let y = (lp >> 16) as i16 as i32;
+                let mut client = RECT::default();
+                GetClientRect(h, &mut client);
+                if client.right == px(520) {
+                    if (px(30)..px(80)).contains(&y) && (px(420)..px(510)).contains(&x) {
+                        PostMessageW(
+                            GetWindowLongPtrW(h, GWLP_USERDATA) as HWND,
+                            PICK,
+                            if x < px(464) { 2 } else { 0 },
+                            0,
+                        );
+                    }
+                    return 0;
+                }
+                if (px(47)..px(88)).contains(&y)
+                    && ((px(16)..px(426)).contains(&x) || (px(440)..px(584)).contains(&x))
+                {
+                    PostMessageW(
+                        GetWindowLongPtrW(h, GWLP_USERDATA) as HWND,
+                        PICK,
+                        usize::from(x < px(426)),
+                        0,
+                    );
+                }
+                0
+            }
+            WM_PAINT | WM_PRINTCLIENT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = if msg == WM_PAINT {
+                    BeginPaint(h, &mut ps)
+                } else {
+                    wp as HDC
+                };
+                let mut r = RECT::default();
+                GetClientRect(h, &mut r);
+                fill(dc, r, 0, 0);
+                if r.right == px(520) {
+                    let s = text(h);
+                    let (head, body) = s.split_once('\n').unwrap_or((&s, ""));
+                    let level = (GetPropW(h, w!("Level")) as usize).saturating_sub(1) as u8;
+                    fill(dc, r, BG, 44);
+                    waves(dc, 18, 55, level, true);
+                    label(dc, rect(62, 12, 348, 21), head, (14, 550, ACCENT), MID);
+                    label(
+                        dc,
+                        rect(62, 36, 348, (r.bottom * 96 / GetDpiForSystem() as i32) - 43),
+                        body,
+                        (16, 450, INK),
+                        DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL,
+                    );
+                    icon(dc, rect(420, 34, 40, 42), "\u{e765}", 20, MUTE);
+                    fill(dc, rect(464, 34, 42, 42), INK, 42);
+                    fill(dc, rect(478, 48, 14, 14), BG, 4);
+                } else if r.right <= px(60) {
+                    for (inset, c) in [(1, BG), (3, MINT), (6, BG), (7, 0)] {
+                        fill(
+                            dc,
+                            rect(inset, inset, 44 - 2 * inset, 44 - 2 * inset),
+                            c,
+                            44,
+                        );
+                    }
+                    fill(dc, rect(20, 20, 4, 4), MINT, 4);
+                } else {
+                    fill(dc, r, BG, 28);
+                    let s = text(h);
+                    let (top, detail) = s.split_once('\n').unwrap_or((&s, ""));
+                    label(
+                        dc,
+                        rect(18, 12, 564, 24),
+                        top,
+                        (15, 600, MINT),
+                        MID | DT_CENTER,
+                    );
+                    if GetWindowLongPtrW(h, GWLP_USERDATA) != 0 {
+                        for (x, w, t, bg, fg) in [
+                            (16, 410, "Dieses Fenster verwenden", MINT, BG),
+                            (440, 144, "Abbrechen", FIELD, INK),
+                        ] {
+                            let b = rect(x, 47, w, 41);
+                            fill(dc, b, bg, 12);
+                            label(
+                                dc,
+                                b,
+                                t,
+                                (16, 600, fg),
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            );
+                        }
+                    } else {
+                        label(
+                            dc,
+                            rect(16, 40, 568, 75),
+                            detail,
+                            (16, 500, INK),
+                            DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS,
+                        );
+                    }
+                }
+                if msg == WM_PAINT {
+                    EndPaint(h, &ps);
+                }
+                0
+            }
+            _ => DefWindowProcW(h, msg, wp, lp),
+        }
+    }
+}
+
+pub struct Panel {
+    pub main: HWND,
+    bar: HWND,
+    picker: HWND,
+    ring: HWND,
+    edit_font: HFONT,
+    small_font: HFONT,
+    pub choice: usize,
+    pub follow: bool,
+    pub speak: bool,
+    pub mode: usize,
+    pub text_only: bool,
+    pub expanded: bool,
+    pub shortcut: Binding,
+    pub mic_shortcut: Binding,
+    pub quick: Option<crate::target::Target>,
+    pub embed: bool,
+    models: Vec<String>,
+    keys: Vec<String>,
+}
+impl Panel {
+    pub fn create() -> Result<Self> {
+        Self::open(true)
+    }
+    pub fn overlay_only() -> Result<Self> {
+        Self::open(false)
+    }
+    fn open(visible: bool) -> Result<Self> {
+        unsafe {
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let module = GetModuleHandleW(null());
+            let mut wc = WNDCLASSW {
+                lpfnWndProc: Some(panel_proc),
+                hInstance: module,
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                lpszClassName: w!("OpendivePanel"),
+                ..Default::default()
+            };
+            ensure!(RegisterClassW(&wc) != 0, "Cannot register app");
+            wc.lpfnWndProc = Some(overlay_proc);
+            wc.lpszClassName = w!("OpendiveOverlay");
+            ensure!(RegisterClassW(&wc) != 0, "Cannot register overlay");
+            let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+            let r = rect(0, 0, W, H);
+            let main = CreateWindowExW(
+                0,
+                w!("OpendivePanel"),
+                w!("OpenDive"),
+                style,
+                (GetSystemMetrics(SM_CXSCREEN) - px(W)) / 2,
+                px(24),
+                r.right - r.left,
+                r.bottom - r.top,
+                null_mut(),
+                null_mut(),
+                module,
+                null(),
+            );
+            ensure!(!main.is_null(), "Cannot open Opendive");
+            let dark = 1i32;
+            DwmSetWindowAttribute(
+                main,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&dark as *const i32).cast(),
+                4,
+            );
+            let corner = 2i32;
+            DwmSetWindowAttribute(
+                main,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&corner as *const i32).cast(),
+                4,
+            );
+            let edit_font = font(18, 400);
+            let small_font = font(14, 400);
+            let child = |class, name: &str, id: usize, style: u32, r: RECT| {
+                CreateWindowExW(
+                    0,
+                    class,
+                    wide(name).as_ptr(),
+                    WS_CHILD | WS_VISIBLE | style,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    main,
+                    id as _,
+                    module,
+                    null(),
+                )
+            };
+            let button = |id, name: &str, r| {
+                child(w!("BUTTON"), name, id, WS_TABSTOP | BS_OWNERDRAW as u32, r)
+            };
+            button(SETTINGS, "Einstellungen", rect(416, 8, 36, 36));
+            button(MINIMIZE, "Minimieren", rect(458, 8, 36, 36));
+            button(CLOSE, "Schließen", rect(500, 8, 36, 36));
+            let edit = child(
+                w!("EDIT"),
+                "",
+                EDIT,
+                WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                rect(31, 71, 390, 26),
+            );
+            SendMessageW(edit, WM_SETFONT, edit_font as usize, 0);
+            SendMessageW(edit, EM_SETLIMITTEXT, 500, 0);
+            windows_sys::Win32::UI::Shell::SetWindowSubclass(edit, Some(input_proc), 1, 0);
+            button(
+                VOICE,
+                if cfg!(feature = "desktop-test") {
+                    "Sprachtest starten"
+                } else {
+                    "Sprache starten"
+                },
+                rect(485, 62, 42, 42),
+            );
+            button(ARM, "Auftrag senden", rect(436, 62, 42, 42));
+            button(PROVIDER, "Windows lokal", rect(18, 120, 174, 34));
+            button(ACT, "Steuern", rect(386, 120, 148, 34));
+            button(FORMAT, "", rect(0, 0, 1, 1));
+            button(REPLIES, "", rect(0, 0, 1, 1));
+            button(FOLLOW, "", rect(0, 0, 1, 1));
+            for (id, len) in [(MODEL, 180), (URL, 512), (SECRET, 1024)] {
+                let field = child(
+                    w!("EDIT"),
+                    "",
+                    id,
+                    WS_TABSTOP
+                        | ES_AUTOHSCROLL as u32
+                        | if id == SECRET { ES_PASSWORD as u32 } else { 0 },
+                    rect(0, 0, 1, 1),
+                );
+                SendMessageW(field, WM_SETFONT, small_font as usize, 0);
+                SendMessageW(field, EM_SETLIMITTEXT, len, 0);
+            }
+            let base = std::env::var("OPENDIVE_BASE_URL").unwrap_or_default();
+            if !base.is_empty() {
+                SetWindowTextW(GetDlgItem(main, URL as i32), wide(&base).as_ptr());
+            }
+
+            let target = child(
+                w!("STATIC"),
+                "",
+                TARGET,
+                0x80 | 0x4000,
+                rect(24, 284, 295, 23),
+            );
+            SendMessageW(target, WM_SETFONT, small_font as usize, 0);
+            let hint = child(w!("STATIC"), "", KEY_HINT, 0x80, rect(0, 0, 1, 1));
+            SendMessageW(hint, WM_SETFONT, small_font as usize, 0);
+            let status = child(
+                w!("STATIC"),
+                "",
+                STATUS,
+                0x80, /* SS_NOPREFIX */
+                rect(24, 326, 520, 39),
+            );
+            SendMessageW(status, WM_SETFONT, small_font as usize, 0);
+            let overlay = |style| {
+                CreateWindowExW(
+                    WS_EX_LAYERED | style | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                    w!("OpendiveOverlay"),
+                    w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    null_mut(),
+                    module,
+                    null(),
+                )
+            };
+            let bar = overlay(WS_EX_TRANSPARENT);
+            let ring = overlay(WS_EX_TRANSPARENT);
+            let picker = overlay(0);
+            for hwnd in [bar, ring, picker] {
+                ensure!(
+                    !hwnd.is_null() && SetLayeredWindowAttributes(hwnd, 0, 255, LWA_COLORKEY) != 0,
+                    "Cannot create overlay"
+                );
+            }
+            SetWindowLongPtrW(picker, GWLP_USERDATA, main as isize);
+            let mut p = Self {
+                main,
+                bar,
+                picker,
+                ring,
+                edit_font,
+                small_font,
+                choice: 0,
+                follow: false,
+                mode: AUTO,
+                speak: crate::reply::enabled(),
+                text_only: true,
+                expanded: false,
+                shortcut: Binding::Denied,
+                mic_shortcut: Binding::Denied,
+                quick: None,
+                embed: false,
+                models: PROVIDERS
+                    .map(|p| {
+                        if p == crate::model::Provider::Custom {
+                            std::env::var("OPENDIVE_MODEL").unwrap_or_default()
+                        } else {
+                            p.default_model().to_owned()
+                        }
+                    })
+                    .to_vec(),
+                keys: vec![String::new(); PROVIDERS.len()],
+            };
+            p.choose(0);
+            if visible {
+                ShowWindow(main, SW_SHOW);
+                UpdateWindow(main);
+                SetFocus(edit);
+            }
+            Ok(p)
+        }
+    }
+    pub fn field(&self, id: usize) -> HWND {
+        unsafe { GetDlgItem(self.main, id as i32) }
+    }
+    pub fn instruction(&self) -> String {
+        text(self.field(EDIT)).trim().to_string()
+    }
+    pub fn model(&self) -> String {
+        text(self.field(MODEL)).trim().to_string()
+    }
+    pub fn status(&self, s: &str) {
+        unsafe {
+            let extended = s.chars().count() > 68;
+            let off = extra(self.choice, self.expanded);
+            let extra_height = if s.chars().count() > 128 {
+                44
+            } else if extended {
+                21
+            } else {
+                0
+            };
+            SetWindowPos(
+                self.field(STATUS),
+                null_mut(),
+                px(22),
+                px(158 + off),
+                px(W - 44),
+                px(25 + extra_height),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            SetWindowPos(
+                self.main,
+                null_mut(),
+                0,
+                0,
+                px(W),
+                px(H + off + extra_height),
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+            );
+
+            SetWindowTextW(self.field(STATUS), wide(s).as_ptr());
+        }
+    }
+    pub fn choose(&mut self, choice: usize) {
+        unsafe {
+            if self.choice > 0 {
+                self.models[self.choice - 1] = self.model();
+                self.keys[self.choice - 1] = text(self.field(SECRET));
+            }
+            self.embed = false;
+            self.choice = choice;
+            self.expanded = choice > 0;
+            if choice > 0 {
+                SetWindowTextW(self.field(MODEL), wide(&self.models[choice - 1]).as_ptr());
+                SetWindowTextW(self.field(SECRET), wide(&self.keys[choice - 1]).as_ptr());
+            } else {
+                SetWindowTextW(self.field(SECRET), w!(""));
+            }
+            self.refresh();
+            SetFocus(self.field(EDIT));
+        }
+    }
+    pub fn selected_model(&self) -> Result<Option<crate::model::Model>> {
+        if self.choice == 0 {
+            return Ok(None);
+        }
+        let provider = PROVIDERS[self.choice - 1];
+        let mut secret = text(self.field(SECRET));
+        let url = text(self.field(URL));
+        if provider == crate::model::Provider::Custom
+            && secret.is_empty()
+            && std::env::var("OPENDIVE_BASE_URL").is_ok_and(|base| base == url)
+        {
+            secret = std::env::var("OPENDIVE_API_KEY").unwrap_or_default();
+        }
+        crate::model::Model::configured(provider, self.model(), &url, &secret).map(Some)
+    }
+    fn menu(&self, id: usize, items: &[&str], current: usize) -> Option<usize> {
+        unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return None;
+            }
+            for (i, s) in items.iter().enumerate() {
+                AppendMenuW(
+                    menu,
+                    if current == i { MF_CHECKED } else { MF_STRING },
+                    i + 1,
+                    wide(s).as_ptr(),
+                );
+            }
+            let mut r = RECT::default();
+            GetWindowRect(self.field(id), &mut r);
+            let selected = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY,
+                r.left,
+                r.bottom,
+                0,
+                self.main,
+                null(),
+            );
+            DestroyMenu(menu);
+            (selected > 0).then(|| selected as usize - 1)
+        }
+    }
+    pub fn options(&mut self, id: usize) {
+        match id {
+            SETTINGS => self.expanded = !self.expanded,
+            REPLIES => {
+                if let Some(i) = self.menu(
+                    REPLIES,
+                    &["Nur Text", "Text und Sprachausgabe"],
+                    usize::from(self.speak),
+                ) {
+                    self.speak = i == 1;
+                    if crate::reply::save(self.speak).is_err() {
+                        self.refresh();
+                        self.status("Sprachausgabe nur für diese Sitzung geändert.");
+                        return;
+                    }
+                }
+            }
+            ACT => {
+                if let Some(i) = self.menu(
+                    ACT,
+                    &[
+                        "Nur zeigen",
+                        "Jeden Schritt bestätigen",
+                        "Automatik per Sprache",
+                    ],
+                    if self.mode == AUTO {
+                        2
+                    } else {
+                        usize::from(self.mode == ACT)
+                    },
+                ) {
+                    self.mode = [GUIDE, ACT, AUTO][i];
+                    if i != 0 {
+                        self.embed = false;
+                    }
+                }
+            }
+            GUIDE => self.mode = GUIDE,
+            PROVIDER => {
+                let mut list = vec!["Windows lokal"];
+                list.extend(PROVIDERS.iter().map(|p| {
+                    if *p == crate::model::Provider::Local {
+                        "Local API / LM Studio"
+                    } else {
+                        p.label()
+                    }
+                }));
+                if self.mode == GUIDE {
+                    list.push("Ollama + OCR");
+                }
+                if let Some(i) = self.menu(
+                    id,
+                    &list,
+                    if self.embed {
+                        PROVIDERS.len() + 1
+                    } else {
+                        self.choice
+                    },
+                ) {
+                    if i > PROVIDERS.len() {
+                        self.choose(0);
+                        self.embed = true;
+                    } else {
+                        self.choose(i);
+                    }
+                }
+            }
+            FORMAT => {
+                if let Some(i) = self.menu(
+                    id,
+                    &["Nur Text (OCR)", "Fensterbild"],
+                    usize::from(!self.text_only),
+                ) {
+                    self.text_only = i == 0;
+                }
+            }
+            FOLLOW => {
+                if let Some(i) = self.menu(
+                    id,
+                    &["1 Schritt", "Bis zu 6 Schritte"],
+                    usize::from(self.follow),
+                ) {
+                    self.follow = i == 1;
+                }
+            }
+            _ => return,
+        }
+        self.refresh();
+        unsafe {
+            SetFocus(self.field(EDIT));
+        }
+    }
+    pub fn refresh(&self) {
+        let offset = extra(self.choice, self.expanded);
+        let active = self.expanded && self.choice > 0;
+        let multi = self.mode != GUIDE && active;
+        let key = has_key(self.choice);
+        let custom = self.choice == PROVIDERS.len();
+        unsafe {
+            let state = self.choice
+                + 256 * usize::from(self.mode != GUIDE)
+                + 512 * usize::from(self.expanded)
+                + 1024 * usize::from(self.quick.is_some())
+                + 4096 * usize::from(self.shortcut.available())
+                + 8192 * usize::from(self.mic_shortcut.available())
+                + 16384 * usize::from(self.mic_shortcut == Binding::Alternate)
+                + 32768 * usize::from(self.shortcut == Binding::Alternate);
+            SetWindowLongPtrW(self.main, GWLP_USERDATA, state as isize);
+            let set = |id, s: &str| {
+                SetWindowTextW(self.field(id), wide(s).as_ptr());
+            };
+            set(
+                PROVIDER,
+                if self.embed {
+                    "Ollama + OCR"
+                } else if self.choice == 0 {
+                    "Windows lokal"
+                } else {
+                    PROVIDERS[self.choice - 1].label()
+                },
+            );
+            set(
+                ACT,
+                if self.mode == AUTO {
+                    "Automatik"
+                } else if self.mode == ACT {
+                    "Manuell"
+                } else {
+                    "Nur zeigen"
+                },
+            );
+            set(
+                REPLIES,
+                if self.speak {
+                    "Antworten    ·    Text und Sprachausgabe"
+                } else {
+                    "Antworten    ·    Nur Text"
+                },
+            );
+            set(
+                FORMAT,
+                if self.text_only {
+                    "Nur Text (OCR)"
+                } else {
+                    "Fensterbild"
+                },
+            );
+            set(
+                FOLLOW,
+                if self.follow {
+                    "Max. 6 Schritte"
+                } else {
+                    "1 Schritt"
+                },
+            );
+            if let Some(t) = self.quick {
+                set(TARGET, &text(t.hwnd as HWND));
+            } else {
+                set(TARGET, "");
+            }
+            let place = |id, x, y, w, h, visible| {
+                let r = rect(x, y, w, h);
+                SetWindowPos(
+                    self.field(id),
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER
+                        | SWP_NOACTIVATE
+                        | if visible {
+                            SWP_SHOWWINDOW
+                        } else {
+                            SWP_HIDEWINDOW
+                        },
+                );
+            };
+            place(TARGET, 157, 17, 245, 21, self.quick.is_some());
+            place(FORMAT, 18, 174, if multi { 250 } else { 516 }, 35, active);
+            place(FOLLOW, 282, 174, 252, 35, multi);
+            let y = if custom { 314 } else { 247 };
+            place(MODEL, 30, y, if key { 226 } else { 490 }, 23, active);
+            place(SECRET, 294, y, 228, 23, key && active);
+            place(URL, 30, 247, 490, 23, custom && active);
+            place(REPLIES, 18, 82 + offset, 516, 35, self.expanded);
+            set(
+                KEY_HINT,
+                &format!(
+                    "Mikrofon  {}     ·     Leiste  {}",
+                    self.mic_shortcut.caption('M'),
+                    self.shortcut.caption('D')
+                ),
+            );
+            place(KEY_HINT, 22, 128 + offset, 512, 24, self.expanded);
+            place(STATUS, 22, 158 + offset, W - 44, 25, true);
+            let mut work = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(
+                MonitorFromWindow(self.main, MONITOR_DEFAULTTONEAREST),
+                &mut work,
+            );
+            let mut r = RECT::default();
+            GetWindowRect(self.main, &mut r);
+            let y = r
+                .top
+                .min(work.rcWork.bottom - px(H + offset))
+                .max(work.rcWork.top);
+            SetWindowPos(
+                self.main,
+                null_mut(),
+                r.left,
+                y,
+                px(W),
+                px(H + offset),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let hint = if cfg!(feature = "desktop-test") {
+                "Testaufnahme · Leerer Editor → hallo welt → Rechner"
+            } else if self.embed {
+                "Lokale Textsuche mit Ollama"
+            } else if self.choice > 0 && self.text_only {
+                "Der Anbieter erhält Auftrag und Fenstertext. Audio bleibt lokal."
+            } else if self.choice > 0 {
+                "Der Anbieter erhält Auftrag und Fensterbild. Audio bleibt lokal."
+            } else if self.mode == AUTO {
+                "Per Mikrofon über Apps hinweg arbeiten. „Stopp“ beendet die Sitzung."
+            } else if self.mode == ACT {
+                "Zum Ausführen „Bestätigen“ sagen. „Stopp“ beendet die Sitzung."
+            } else {
+                "Nur Markierungen und Antworten. Keine Eingaben."
+            };
+            self.status(hint);
+            RedrawWindow(
+                self.main,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN,
+            );
+        }
+    }
+
+    pub fn summon(&self) {
+        self.clear();
+        unsafe {
+            ShowWindow(self.main, SW_RESTORE);
+            SetForegroundWindow(self.main);
+            SetFocus(self.field(EDIT));
+            SendMessageW(self.field(EDIT), EM_SETSEL, 0, -1);
+        }
+    }
+
+    pub fn hide(&self) {
+        unsafe {
+            ShowWindow(self.main, SW_HIDE);
+        }
+    }
+    pub fn show(&self, s: &str) {
+        self.clear();
+        self.status(s);
+        unsafe {
+            ShowWindow(self.main, SW_SHOWNOACTIVATE);
+        }
+    }
+    pub fn clear(&self) {
+        unsafe {
+            ShowWindow(self.picker, SW_HIDE);
+            ShowWindow(self.ring, SW_HIDE);
+            ShowWindow(self.bar, SW_HIDE);
+        }
+    }
+    pub fn pick(&self, message: &str) -> Result<()> {
+        unsafe {
+            SetWindowTextW(self.picker, wide(message).as_ptr());
+            ensure!(
+                SetWindowPos(
+                    self.picker,
+                    HWND_TOPMOST,
+                    (GetSystemMetrics(SM_CXSCREEN) - px(600)) / 2,
+                    px(14),
+                    px(600),
+                    px(100),
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW
+                ) != 0,
+                "Could not show window selection"
+            );
+            InvalidateRect(self.picker, null(), 0);
+            UpdateWindow(self.picker);
+        }
+        Ok(())
+    }
+    pub fn live(&self, head: &str, body: &str, p: Option<(i32, i32)>) {
+        unsafe {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(
+                MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY),
+                &mut info,
+            );
+            let work = info.rcWork;
+            let x = (work.left + work.right - px(520)) / 2;
+            let height = match body.chars().count() {
+                0..=96 => 110,
+                97..=158 => 150,
+                _ => 192,
+            };
+            let y = if p.is_some_and(|(_, y)| y < work.top + px(height + 26)) {
+                work.bottom - px(height + 17)
+            } else {
+                work.top + px(14)
+            };
+            SetWindowTextW(self.picker, wide(&format!("{head}\n{body}")).as_ptr());
+            SetWindowPos(
+                self.picker,
+                HWND_TOPMOST,
+                x,
+                y,
+                px(520),
+                px(height),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            InvalidateRect(self.picker, null(), 0);
+            UpdateWindow(self.picker);
+            if let Some((x, y)) = p {
+                SetWindowPos(
+                    self.ring,
+                    HWND_TOPMOST,
+                    x - px(22),
+                    y - px(22),
+                    px(44),
+                    px(44),
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                InvalidateRect(self.ring, null(), 0);
+                UpdateWindow(self.ring);
+            } else {
+                ShowWindow(self.ring, SW_HIDE);
+            }
+        }
+    }
+    pub fn level(&self, n: u8) {
+        unsafe {
+            SetPropW(self.picker, w!("Level"), (n as usize + 1) as _);
+            InvalidateRect(self.picker, &rect(12, 13, 39, 82), 0);
+        }
+    }
+    pub fn hint(&self, head: &str, body: &str, p: Option<(i32, i32)>) {
+        unsafe {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(
+                MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY),
+                &mut info,
+            );
+            let work = info.rcWork;
+            let x = (work.left + work.right - px(600)) / 2;
+            let y = if p.is_some_and(|(_, y)| y < work.top + px(145)) {
+                work.bottom - px(137)
+            } else {
+                work.top + px(15)
+            };
+            SetWindowTextW(self.bar, wide(&format!("{head}\n{body}")).as_ptr());
+            SetWindowPos(
+                self.bar,
+                HWND_TOPMOST,
+                x,
+                y,
+                px(600),
+                px(122),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            InvalidateRect(self.bar, null(), 0);
+            UpdateWindow(self.bar);
+            if let Some((x, y)) = p {
+                SetWindowPos(
+                    self.ring,
+                    HWND_TOPMOST,
+                    x - px(22),
+                    y - px(22),
+                    px(44),
+                    px(44),
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                InvalidateRect(self.ring, null(), 0);
+                UpdateWindow(self.ring);
+            } else {
+                ShowWindow(self.ring, SW_HIDE);
+            }
+        }
+    }
+}
+impl Drop for Panel {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.ring);
+            DestroyWindow(self.picker);
+            DestroyWindow(self.bar);
+            DeleteObject(self.edit_font);
+            DeleteObject(self.small_font);
+        }
+    }
+}
+#[test]
+fn panel_profiles_and_layout() -> Result<()> {
+    let mut panel = if std::env::var_os("OPENDIVE_LAYOUT_TEST").is_some() {
+        Panel::create()?
+    } else {
+        Panel::overlay_only()?
+    };
+    panel.shortcut = Binding::Primary;
+    panel.mic_shortcut = Binding::Alternate;
+    panel.refresh();
+    for (profile, filename) in [
+        (0, "offline"),
+        (PROVIDERS.len(), "custom"),
+        (1, "ollama"),
+        (0, "listening"),
+        (0, "settings"),
+        (0, "answer"),
+    ] {
+        panel.choose(profile);
+        if filename == "settings" {
+            panel.expanded = true;
+            panel.mode = AUTO;
+            panel.refresh();
+        }
+        if profile > 0 {
+            panel.mode = ACT;
+            panel.refresh();
+        }
+        unsafe {
+            let mut r = RECT::default();
+            GetClientRect(panel.main, &mut r);
+            assert_eq!(r.right, px(W));
+            assert_eq!(r.bottom, px(H + extra(profile, panel.expanded)));
+            if profile == PROVIDERS.len() {
+                SetWindowTextW(panel.field(URL), w!("https://example.org/v1"));
+                SetWindowTextW(panel.field(MODEL), w!("my-model"));
+                SetWindowTextW(panel.field(SECRET), w!("fixture"));
+                assert_eq!(
+                    panel.selected_model()?.unwrap().destination(),
+                    "https://example.org"
+                );
+                SetWindowTextW(panel.field(URL), w!("https://example.net/v1"));
+                assert!(text(panel.field(SECRET)).is_empty());
+                SetWindowTextW(panel.field(EDIT), w!("Klicke auf Einstellungen"));
+            }
+            if std::env::var_os("OPENDIVE_LAYOUT_TEST").is_none() {
+                continue;
+            }
+            let render = if filename == "answer" {
+                panel.live("Fertig  ·  3 Schritte","Die Zusammenfassung steht im Editor. Die Besprechung beginnt morgen um 9 Uhr. Bitte bring die neue Übersicht für das Team mit.",None);
+                GetClientRect(panel.picker, &mut r);
+                panel.picker
+            } else if filename == "listening" {
+                panel.live("Hört zu", "Klicke auf Einstellungen", None);
+                panel.level(48);
+                GetClientRect(panel.picker, &mut r);
+                panel.picker
+            } else {
+                panel.main
+            };
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: r.right,
+                    biHeight: -r.bottom,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let dc = CreateCompatibleDC(null_mut());
+            let mut bits = null_mut();
+            let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            assert!(!bits.is_null());
+            let old = SelectObject(dc, bmp);
+            SendMessageW(
+                render,
+                WM_PRINT,
+                dc as usize,
+                (PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND) as isize,
+            );
+            GdiFlush();
+            let pixels =
+                std::slice::from_raw_parts(bits.cast::<u8>(), (r.right * r.bottom * 4) as usize);
+            let rgb = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[2], p[1], p[0]])
+                .collect::<Vec<_>>();
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            let f = std::fs::File::create(format!("target/{filename}.png"))?;
+            let mut enc = png::Encoder::new(f, r.right as u32, r.bottom as u32);
+            enc.set_color(png::ColorType::Rgb);
+            enc.write_header()?.write_image_data(&rgb)?;
+        }
+    }
+    panel.clear();
+    panel.choose(PROVIDERS.len());
+    assert_eq!(panel.model(), "my-model");
+    assert!(panel.selected_model()?.is_some());
+    Ok(())
+}
