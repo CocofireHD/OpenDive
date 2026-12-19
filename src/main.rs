@@ -426,6 +426,14 @@ impl App {
                     // Hiding the panel and restoring the previous app are asynchronous.
                     // Never bind to a different source while the audio engine starts.
                     if self.panel.mode == ui::AUTO {
+                        if live.typed && self.panel.quick.is_some() && live.target.is_some() {
+                            ensure!(
+                                Target::foreground().is_ok_and(|t| live
+                                    .target
+                                    .is_some_and(|origin| origin.same_window(t))),
+                                "Fenster beim Start gewechselt. Drücke F8 im Zielfenster."
+                            );
+                        }
                         live.target = live.target.filter(|t| {
                             Target::foreground().is_ok_and(|current| t.same_window(current))
                         });
@@ -798,11 +806,10 @@ impl App {
             },
             Instant::now(),
         ));
-        p.hide();
         let auto = !preview_only && p.mode == ui::AUTO;
         if let Some(target) = p.quick {
-            // A global shortcut normally leaves the source in front. A summoned
-            // panel may need to return focus to the selected app first.
+            // Transfer foreground rights while the summoned panel is still
+            // active. Hiding it first lets Windows choose an unrelated window.
             if !Target::foreground().is_ok_and(|t| target.same_window(t)) {
                 unsafe {
                     let mut pid = 0;
@@ -812,9 +819,24 @@ impl App {
                     }
                 }
             }
-            if auto || Target::foreground().is_ok_and(|t| target.same_window(t)) {
-                return self.start(Some(target));
+            p.hide();
+            if let Ok(current) = Target::foreground()
+                && target.same_window(current)
+            {
+                return self.start(Some(current));
             }
+            if auto {
+                // Activation across input queues can complete asynchronously.
+                // Keep the command armed until the selected window is confirmed.
+                p.live(
+                    "Fensterwechsel",
+                    "Warte auf das ausgewählte Fenster …",
+                    None,
+                );
+                return Ok(());
+            }
+        } else {
+            p.hide();
         }
         // Remote profiles require an explicit source or a spoken app name.
         if auto {
@@ -1002,6 +1024,22 @@ impl App {
         Ok(())
     }
     fn check(&mut self) -> Result<()> {
+        if let Some((task, since)) = &self.armed
+            && self.panel.mode == ui::AUTO
+            && !task.preview_only
+            && let Some(expected) = self.panel.quick
+        {
+            if let Ok(current) = Target::foreground()
+                && expected.same_window(current)
+            {
+                return self.start(Some(current));
+            }
+            ensure!(
+                since.elapsed() < Duration::from_secs(2),
+                "Windows konnte das ausgewählte Fenster nicht aktivieren. Aktiviere es und drücke F8."
+            );
+            return Ok(());
+        }
         if let Some(Background { screen, rx }) = &mut self.background {
             let display = *screen;
             use tokio::sync::oneshot::error::TryRecvError;
