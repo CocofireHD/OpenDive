@@ -13,7 +13,7 @@ pub enum Intent<'a> {
 }
 
 pub fn parse(input: &str) -> Intent<'_> {
-    let input = input.trim();
+    let input = input.trim().trim_end_matches(['!', '.', '?']);
     let lower = input.to_ascii_lowercase();
     for prefix in ["tippe ", "schreibe ", "type "] {
         if lower.starts_with(prefix) {
@@ -40,6 +40,20 @@ pub fn parse(input: &str) -> Intent<'_> {
         (
             true,
             &[
+                "wo kann ich ",
+                "wie kann ich ",
+                "wo lässt sich ",
+                "wie lässt sich ",
+                "wo geht ",
+                "wo genau ist ",
+                "wie finde ich ",
+                "welcher knopf ",
+                "welcher button ",
+                "wo passe ich ",
+                "markiere ",
+                "umkreise ",
+                "where can i ",
+                "highlight ",
                 "zeige mir ",
                 "zeig mir ",
                 "zeige ",
@@ -71,6 +85,14 @@ pub fn parse(input: &str) -> Intent<'_> {
                     .trim_end_matches('?')
                     .trim()
                     .trim_matches('"');
+                let name = if guide {
+                    ["das ", "den ", "dem ", "die ", "der ", "hier ", "ich "]
+                        .iter()
+                        .find_map(|p| name.strip_prefix(p))
+                        .unwrap_or(name)
+                } else {
+                    name
+                };
                 if !name.is_empty() {
                     return Intent::Label {
                         name,
@@ -102,6 +124,16 @@ pub fn hint(query: &str, labels: &[Label]) -> Result<Option<usize>> {
         ],
         &["suchen", "suche", "search", "find"],
         &["speichern", "save"],
+        &["export", "exportieren", "exportieren als", "export as"],
+        &["teilen", "share", "freigeben"],
+        &["import", "importieren"],
+        &["herunterladen", "download"],
+        &["hochladen", "upload"],
+        &["einfügen", "paste"],
+        &["kopieren", "copy"],
+        &["bearbeiten", "edit"],
+        &["wiederholen", "redo"],
+        &["rückgängig", "undo"],
         &["abbrechen", "cancel"],
         &["öffnen", "open"],
         &["hilfe", "help"],

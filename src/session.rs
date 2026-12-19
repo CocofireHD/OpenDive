@@ -106,7 +106,26 @@ async fn current(
     .await?
 }
 
+// Scoped to read-only highlights. A quick press and release between timer ticks
+// must dismiss the annotation too. Never retain input data or swallow events.
+static DISMISSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct DismissHook(windows_sys::Win32::UI::WindowsAndMessaging::HHOOK);
+impl Drop for DismissHook {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx(self.0);
+        }
+    }
+}
+unsafe extern "system" fn dismiss(code: i32, wp: usize, lp: isize) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    if code >= 0 && matches!(wp as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEWHEEL) {
+        DISMISSED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) }
+}
 pub struct Session {
+    dismissal: Option<DismissHook>,
     job: JoinHandle<()>,
     pub events: mpsc::Receiver<Event>,
     pub target: Target,
@@ -143,6 +162,7 @@ impl Session {
         });
         let duration = if task.voice { 55 } else { 38 };
         Ok(Self {
+            dismissal: None,
             job,
             events,
             target,
@@ -155,8 +175,36 @@ impl Session {
         })
     }
 
+    pub fn watch_click(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        DISMISSED.store(false, std::sync::atomic::Ordering::Relaxed);
+        unsafe {
+            let module =
+                windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(dismiss), module, 0);
+            self.dismissal = (!hook.is_null()).then(|| DismissHook(hook));
+        }
+    }
+    pub fn marking(&self) -> bool {
+        self.review
+            .as_ref()
+            .is_some_and(|p| p.point.is_some() && !p.action.executable())
+    }
     pub fn guard(&self) -> Result<()> {
         ensure!(Instant::now() < self.deadline, "Zeit abgelaufen.");
+        if self.marking() {
+            ensure!(
+                !DISMISSED.load(std::sync::atomic::Ordering::Relaxed),
+                "Markierung entfernt."
+            );
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+            ensure!(
+                unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } >= 0
+                    && self.target.same_window(Target::foreground()?),
+                "Markierung entfernt."
+            );
+            return Ok(());
+        }
         ensure!(
             cursor()? == self.origin,
             "Maus bewegt. Du hast wieder die Kontrolle."
@@ -208,6 +256,7 @@ struct Proposal {
 }
 enum Proof {
     Name(String),
+    Control(crate::controls::Control),
     Ocr(std::sync::Arc<local::Observation>),
     Pixels(std::sync::Arc<Frame>),
     Direct,
@@ -232,6 +281,7 @@ impl Proposal {
 async fn shortcut(
     target: Target,
     task: &Task,
+    http: &reqwest::Client,
     cache: &mut Option<Warm>,
 ) -> Result<Option<Proposal>> {
     use crate::intent::{Intent, hint, parse};
@@ -269,6 +319,15 @@ async fn shortcut(
         } => (name, guide || task.preview_only, explicit),
         _ => anyhow::bail!("Wähle „Steuern“ für Texteingabe oder Scrollen."),
     };
+    if explicit && let Some(s) = crate::controls::selector(name) {
+        let c = crate::controls::ordinal(target, s).await?;
+        return Ok(Some(Proposal::at(
+            c.center,
+            guide,
+            format!("Windows · {}", c.name),
+            Proof::Control(c),
+        )));
+    }
     if task.model.is_some() && !explicit && name.split_whitespace().count() > 3 {
         return Ok(None);
     }
@@ -280,12 +339,57 @@ async fn shortcut(
             Proof::Name(name.into()),
         )));
     }
+    if explicit
+        && let Ok(items) = crate::controls::snapshot(target, false).await
+        && !items.is_empty()
+    {
+        let mut labels: Vec<_> = items.iter().map(|c| c.label()).collect();
+        if let Some(i) = hint(name, &labels)? {
+            let c = items[i].clone();
+            return Ok(Some(Proposal::at(
+                c.center,
+                guide || !c.name.eq_ignore_ascii_case(name),
+                format!("Windows · {}", c.name),
+                Proof::Control(c),
+            )));
+        }
+        if guide
+            && task.text_only
+            && let Some(model) = &task.model
+        {
+            labels.truncate(64);
+            for l in &mut labels {
+                l.text = l.text.chars().take(64).collect();
+            }
+            target.check()?;
+            if let Some(i) = model.locate(http, &task.instruction, &labels).await? {
+                let c = items[i].clone();
+                ensure!(
+                    crate::controls::snapshot(target, false).await?.contains(&c),
+                    "Ziel hat sich verschoben."
+                );
+                return Ok(Some(Proposal::at(
+                    c.center,
+                    true,
+                    format!("{} · {}", model.provider.label(), c.name),
+                    Proof::Control(c),
+                )));
+            }
+        }
+    }
     if task.model.is_some() {
         return Ok(None);
     }
     let obs = current(target, cache).await?;
     let i = hint(name, &obs.labels)?
-        .context("Kein Treffer. Probiere den sichtbaren Namen oder wähle ein Modell.")?;
+        .with_context(||{
+            let query:String=name.chars().take(55).collect();
+            if explicit {
+                format!("„{query}“ ist in diesem Fenster nicht sichtbar. Nenne die Beschriftung des Elements.")
+            } else {
+                format!("„{query}“ habe ich nicht gefunden. Sag zum Beispiel „Öffne YouTube“ oder „Klicke auf Hilfe“.")
+            }
+        })?;
     let label = &obs.labels[i];
     let exact = label.text.to_lowercase() == name.to_lowercase();
     local::recheck(target.hwnd, &obs, label.center)?;
@@ -312,7 +416,7 @@ async fn run(
         return screen(out, target, &task, &http, model).await;
     }
     let mut start = Instant::now();
-    let mut local_result = shortcut(target, &task, &mut cache).await?;
+    let mut local_result = shortcut(target, &task, &http, &mut cache).await?;
     let mut history = Vec::new();
     let mut previous: Option<Proof> = None;
     let mut feed = None;
@@ -338,8 +442,39 @@ async fn run(
                 ))
             };
             if task.text_only {
-                let obs = current(target, &mut cache).await?;
-                let lines = &obs.labels[..obs.labels.len().min(96)];
+                // Read the interactive tree and the rendered text in parallel.
+                // IDs in the compact prompt map back to immutable local evidence.
+                let (obs, tree) = tokio::join!(
+                    current(target, &mut cache),
+                    crate::controls::snapshot(target, false)
+                );
+                let obs = obs?;
+                let mut tree = tree.unwrap_or_default();
+                if task.local_name.is_some()
+                    || matches!(
+                        crate::intent::parse(&task.instruction),
+                        crate::intent::Intent::Label { guide: true, .. }
+                    )
+                {
+                    tree.clear(); // already searched accessible controls in shortcut
+                }
+                tree.truncate(40);
+                let mut rows: Vec<_> = tree.iter().map(|c| c.label()).collect();
+                for label in &obs.labels {
+                    if rows.len() >= 80 {
+                        break;
+                    }
+                    if !tree
+                        .iter()
+                        .any(|c| c.name.eq_ignore_ascii_case(&label.text))
+                    {
+                        rows.push(label.clone());
+                    }
+                }
+                for label in &mut rows {
+                    label.text = label.text.chars().take(78).collect();
+                }
+                let lines = rows.as_slice();
                 if let Some(Proof::Ocr(old)) = previous.take() {
                     ensure!(
                         !old.labels
@@ -380,25 +515,50 @@ async fn run(
                     target.check()?;
                     requests += 1;
                     progress(requests)?;
-                    model
-                        .labels_live(&http, &task.instruction, &history, lines, update)
-                        .await?
+                    if matches!(
+                        crate::intent::parse(&task.instruction),
+                        crate::intent::Intent::Label { guide: true, .. }
+                    ) {
+                        let found = model
+                            .locate(&http, &task.instruction, lines)
+                            .await?
+                            .context(
+                                "Keine passende Stelle sichtbar. Öffne zuerst das zugehörige Menü.",
+                            )?;
+                        (Action::Point { x: 0, y: 0 }, Some(found))
+                    } else {
+                        model
+                            .labels_live(&http, &task.instruction, &history, lines, update)
+                            .await?
+                    }
                 };
                 target.check()?;
-                let point = id.map(|i| obs.labels[i].center);
-                if let Some(p) = point {
-                    local::recheck(target.hwnd, &obs, p)?;
-                }
-                let detail = if let Some(i) = id {
-                    format!("Text · {}", obs.labels[i].text)
+                let point = id.map(|i| lines[i].center);
+                let proof = if let Some(c) = id.and_then(|i| tree.get(i)) {
+                    ensure!(
+                        crate::controls::snapshot(target, false).await?.contains(c),
+                        "Ziel nicht mehr sichtbar."
+                    );
+                    Proof::Control(c.clone())
                 } else {
-                    "Text".into()
+                    if let Some(p) = point {
+                        local::recheck(target.hwnd, &obs, p)?;
+                    }
+                    Proof::Ocr(obs)
                 };
+                let detail =
+                    id.map_or_else(|| "Text".into(), |i| format!("Text · {}", lines[i].text));
+                ensure!(
+                    !history.iter().any(
+                        |a| matches!(a,Action::Answer{text} if text==&format!("Clicked {detail}"))
+                    ),
+                    "Bereits ausgeführt. Bitte das Ergebnis prüfen."
+                );
                 Proposal {
                     action,
                     point,
                     detail,
-                    proof: Proof::Ocr(obs),
+                    proof,
                 }
             } else {
                 if feed.is_none() {
@@ -463,6 +623,7 @@ async fn run(
         );
         let more = task.continue_after && requests > 0 && step < LIMIT;
         let nav = match (&a, &proposal.proof) {
+            (Action::Click { .. }, Proof::Control(c)) => Some(c.name.clone()),
             (Action::Click { .. }, Proof::Name(name)) => Some(name.clone()),
             (Action::Click { .. }, Proof::Ocr(_)) => proposal
                 .detail
@@ -479,6 +640,7 @@ async fn run(
                     .is_ok()
             }
             (Action::Scroll { .. }, _) => true,
+            (Action::Click { .. }, Proof::Control(c)) if c.video() => true,
             (Action::Click { .. }, _) => {
                 if let Some(label) = &auto_label {
                     navigation(target, label).await.ok() == point && point.is_some()
@@ -505,6 +667,10 @@ async fn run(
         }
         timeout(REVIEW, rx).await.context("Vorschau abgelaufen")??;
         match &proposal.proof {
+            Proof::Control(c) => {
+                let fresh = crate::controls::snapshot(target, c.video()).await?;
+                ensure!(fresh.contains(c), "Ziel hat sich verschoben.");
+            }
             Proof::Name(_) if automatic => {}
             Proof::Name(name) => ensure!(
                 Some(named(target, name).await?) == point,

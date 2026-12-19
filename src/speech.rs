@@ -29,6 +29,7 @@ pub struct Decoder {
     _dll: Library,
     last: String,
     started: Option<Instant>,
+    audio: Option<Vec<i16>>,
 }
 
 #[derive(Debug)]
@@ -61,6 +62,13 @@ pub fn assets() -> Result<PathBuf> {
 
 impl Decoder {
     pub fn new() -> Result<Self> {
+        Self::with_nano(crate::transcribe::enabled())
+    }
+    fn with_nano(nano: bool) -> Result<Self> {
+        if nano {
+            crate::transcribe::prepare()
+                .context("Cohere nicht bereit. Wähle Vosk in den Einstellungen.")?;
+        }
         let dir = assets()?;
         let path = dir.join("vosk-model-small-de-0.15");
         ensure!(
@@ -110,7 +118,16 @@ impl Decoder {
                 result,
                 last: String::new(),
                 started: None,
+                audio: nano.then(Vec::new),
             })
+        }
+    }
+    pub fn reset(&mut self) {
+        unsafe { (self.reset)(self.recognizer) };
+        self.started = None;
+        self.last.clear();
+        if let Some(buf) = &mut self.audio {
+            buf.clear();
         }
     }
     pub fn push(&mut self, pcm: &[i16], captured: Instant) -> Result<Option<Speech>> {
@@ -119,6 +136,22 @@ impl Decoder {
             "Ungültiger Audioblock"
         );
         let loud = pcm.iter().any(|v| v.unsigned_abs() > 720);
+        if let Some(buf) = &mut self.audio {
+            // Keep a short pre-roll without transcribing minutes of silence.
+            if self.last.is_empty() && buf.len() > 32000 {
+                // Noise may cross the level threshold without becoming speech.
+                // Keep up to two seconds while waiting for the first partial.
+                buf.drain(..buf.len() - 32000);
+            }
+            if self.started.is_none() && !loud && buf.len() > 6400 {
+                buf.drain(..buf.len() - 6400);
+            }
+            ensure!(
+                buf.len() + pcm.len() <= 560000,
+                "Bitte in kürzeren Sätzen sprechen (max. 35 Sekunden)."
+            );
+            buf.extend_from_slice(pcm);
+        }
         if loud {
             self.started.get_or_insert(captured);
         }
@@ -135,10 +168,22 @@ impl Decoder {
             .unwrap_or("")
             .trim();
         if done {
+            let speech = !self.last.is_empty() || !text.is_empty();
             self.last.clear();
             let start = self.started.take().unwrap_or(captured);
-            if !text.is_empty() {
-                return Ok(Some(Speech::Final(text.into(), start)));
+            let final_text = if let Some(buf) = &mut self.audio {
+                let recognized = if speech && buf.len() >= 320 {
+                    crate::transcribe::recognize(buf)?
+                } else {
+                    String::new()
+                };
+                buf.clear();
+                resolve_transcript(text, &recognized)
+            } else {
+                text.to_owned()
+            };
+            if !final_text.is_empty() {
+                return Ok(Some(Speech::Final(final_text, start)));
             }
         } else if !text.is_empty() && self.last != text {
             self.started.get_or_insert(captured);
@@ -147,6 +192,35 @@ impl Decoder {
         }
         Ok(None)
     }
+}
+fn resolve_transcript(stream: &str, final_text: &str) -> String {
+    use crate::live::{Command, command};
+    let normalized = final_text
+        .trim()
+        .trim_end_matches(['.', '!', '?', ','])
+        .trim()
+        .to_lowercase();
+    let first = command(stream);
+    let last = command(&normalized);
+    if matches!(first, Command::Stop) || matches!(last, Command::Stop) {
+        return "stopp".into();
+    }
+    if matches!(first, Command::Cancel) || matches!(last, Command::Cancel) {
+        return "abbrechen".into();
+    }
+    // A second pass must never turn a different utterance into authorization.
+    if matches!(last, Command::Confirm) != matches!(first, Command::Confirm) {
+        return String::new();
+    }
+    // A filled pause can sound like "wir". Require an independently
+    // recognized imperative naming the same site, never just a mention.
+    if let Some(tail) = normalized.strip_prefix("wir ")
+        && let Some(site) = crate::web::command(tail)
+        && crate::web::command(stream) == Some(site)
+    {
+        return tail.to_owned();
+    }
+    normalized
 }
 impl Drop for Decoder {
     fn drop(&mut self) {
@@ -281,6 +355,18 @@ impl Drop for Listener {
     }
 }
 impl Listener {
+    pub fn typed(input: String) -> Self {
+        let (send, events) = mpsc::channel();
+        let _ = send.send(Speech::Ready);
+        let _ = send.send(Speech::Final(input, Instant::now()));
+        let (cancel, _) = mpsc::channel();
+        let (replies, _) = mpsc::sync_channel(1);
+        Self {
+            events,
+            cancel,
+            replies,
+        }
+    }
     pub fn reply(&self, text: &str) -> bool {
         self.replies.try_send(text.into()).is_ok()
     }
@@ -331,13 +417,16 @@ impl Listener {
         })
     }
     pub fn start() -> Result<Self> {
+        Self::start_with(crate::transcribe::enabled())
+    }
+    pub fn start_with(nano: bool) -> Result<Self> {
         let (replies, receive) = mpsc::sync_channel(1);
         let (tx, events) = mpsc::channel();
         let (cancel, stop) = mpsc::channel();
         std::thread::Builder::new()
             .name("opendive-live-asr".into())
             .spawn(move || {
-                let result = listen(&tx, stop, receive);
+                let result = listen(&tx, stop, receive, nano);
                 let message = match result {
                     Err(e) => format!("Mikrofon gestoppt. {e:#}"),
                     Ok(()) => "Sprachsitzung beendet.".into(),
@@ -355,8 +444,9 @@ fn listen(
     tx: &mpsc::Sender<Speech>,
     stop: mpsc::Receiver<()>,
     replies: mpsc::Receiver<String>,
+    nano: bool,
 ) -> Result<()> {
-    let mut decoder = Decoder::new()?;
+    let mut decoder = Decoder::with_nano(nano)?;
     if stop.try_recv().is_ok() {
         return Ok(());
     }
@@ -378,9 +468,7 @@ fn listen(
             if stopped.get() || stop.recv_timeout(Duration::from_millis(350)).is_ok() {
                 return Ok(());
             }
-            unsafe { (decoder.reset)(decoder.recognizer) };
-            decoder.started = None;
-            decoder.last.clear();
+            decoder.reset();
             mic = Mic::open()?;
             last = Instant::now();
             captured = last - Duration::from_millis(40);
@@ -432,4 +520,29 @@ pub fn check_mic() -> Result<()> {
         Speech::End(_)
     ) {}
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn normalize_commands_and_keep_stops() {
+        assert_eq!(
+            resolve_transcript("öffne you tube", "Öffne YouTube."),
+            "öffne youtube"
+        );
+        assert_eq!(
+            resolve_transcript("eröffne you tube", "Wir öffnen YouTube."),
+            "öffnen youtube"
+        );
+        assert_eq!(
+            resolve_transcript("wir öffnen you tube", "Wir öffnen YouTube."),
+            "wir öffnen youtube"
+        );
+        assert_eq!(resolve_transcript("stopp", "Öffne YouTube."), "stopp");
+        assert_eq!(resolve_transcript("shop", "Stopp!"), "stopp");
+        assert_eq!(resolve_transcript("öffne", "Bestätigen."), "");
+        assert_eq!(resolve_transcript("bestätigen", "Ausführen!"), "ausführen");
+        assert_eq!(resolve_transcript("abbrechen", "Ausführen!"), "abbrechen");
+    }
 }

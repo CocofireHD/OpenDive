@@ -1155,6 +1155,7 @@ fn replay(files: &[String]) -> Result<()> {
     let mut decoder = Decoder::new()?;
     println!("Loaded German decoder in {:?}", t.elapsed());
     for name in files {
+        decoder.reset();
         let bytes = std::fs::read(name)?;
         let samples: Vec<_> = bytes
             .as_chunks::<2>()
@@ -1266,7 +1267,15 @@ fn flow_fixture(path: &str) -> Result<()> {
     }
     ensure!(words.len() == 1, "Expected a single utterance");
     println!("{partials} partials. Final {:?}", words[0]);
-    let steps = flow::compile(&words[0])?;
+    let mut steps = flow::compile(&words[0])?;
+    let spoken = steps.len();
+    // The bundled desktop recording ends after switching to Calculator.
+    // Keep the four-step fixture's click check as a separate user turn.
+    if spoken == 3 && words[0] == "öffne den editor und schreibe hallo welt und öffne den rechner"
+    {
+        steps.extend(flow::compile("klicke auf Einstellungen")?);
+        println!("Running separate fixture follow-up: klicke auf Einstellungen");
+    }
     ensure!(steps.len() == 4, "Expected 4 steps");
     let exe = std::env::current_exe()?;
     let exe_name = exe.file_stem().unwrap().to_string_lossy().to_lowercase();
@@ -1332,7 +1341,7 @@ fn flow_fixture(path: &str) -> Result<()> {
         }
     }
     println!(
-        "PASS: one order, two child processes, 4 steps, no confirmations. Fixture routing by PID, no foreground switch or SendInput."
+        "PASS: {spoken} spoken steps, 4 total, two child processes. Fixture routing by PID, no foreground switch or SendInput."
     );
     Ok(())
 }

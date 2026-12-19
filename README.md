@@ -1,100 +1,72 @@
 # OpenDive
 
-**Sprachsteuerung für Windows 11 x64 · Rust · MIT · Version 0.6.0**
+A voice and text assistant for Windows 11 x64. Press **Ctrl + Alt + M** while working in an app, say what you want in German, and watch the result on screen. Use **Ctrl + Alt + D** to type instead. OpenDive is an independent open-source project. It does not use a ChatGPT subscription, Codex session or private OpenAI APIs.
 
-> „Öffne den Editor und schreibe Hallo Welt und öffne den Rechner.“
+## Get started
 
-Ein gesprochener Auftrag kann mehrere Schritte in verschiedenen Apps enthalten. OpenDive antwortet standardmäßig auf dem Bildschirm. Die deutsche Spracherkennung und die optionale Sprachausgabe laufen lokal. **Windows lokal** arbeitet ohne Chatkonto oder Codex.
-
-## Erster Start
-
-1. Beende ältere OpenDive-Versionen. Entpacke das fertige Windows-Paket vollständig und starte **opendive.exe**. Lass **speech** neben der EXE. Beim Download über GitHub **Code → Download ZIP** erhältst du den Quellcode. Dafür gilt die [Bauanleitung](#aus-dem-quellcode-bauen).
-2. Wähle **Windows lokal** und **Automatik**. Beides ist beim Start voreingestellt. Für den ersten Versuch eignet sich ein leerer Windows-Editor ohne markierten Text.
-3. Drücke **Strg + Alt + M** oder klicke auf das Mikrofon. Nenne die App im Auftrag oder starte per Hotkey aus dem gewünschten Fenster. Ohne eindeutiges Ausgangsfenster wartet die Automatik auf einen App-Namen.
-4. Warte auf **Hört zu** und sage in einem Satz „Öffne den Editor und schreibe Hallo Welt und öffne den Rechner“. Halte die Maus während der Ausführung still. Die Leiste zeigt den erkannten Satz und den Fortschritt. Der Editor kann bereits geöffnete Dokumente wiederherstellen. Der Text wird an der vorhandenen Einfügemarke eingefügt.
-5. Mit **„Abbrechen“** verwirfst du die restlichen Schritte. **„Stopp“**, das Quadrat oder erneutes **Strg + Alt + M** beenden die Sitzung. Bereits ausgeführte Eingaben bleiben erhalten. Warte auf **Hört zu**, bevor du den nächsten Auftrag sagst.
-
-### Wenn eine Tastenkombination belegt ist
-
-Unter dem Zahnrad stehen die tatsächlich registrierten Tasten für Mikrofon und Leiste. Bei einem Konflikt versucht OpenDive für **Strg + Alt + M** und **Strg + Alt + D** jeweils zusätzlich **Umschalt**. Das Mikrofon startest und stoppst du mit derselben Kombination. Bei gesperrten globalen Tasten nutze das Mikrofon und das Stoppsymbol in der Leiste.
-
-OpenDive stellt minimierte Fenster wieder her und wartet auf einen stabilen Fokus. Bei einem Diktat prüft es vor dem nächsten Schritt den Text unmittelbar vor der Einfügemarke. Wenn die App diesen Vergleich nicht unterstützt oder der Text abweicht, bleibt die Eingabe stehen und die restlichen Schritte entfallen.
-
-## Antworten und Einstellungen
-
-**Zahnrad → Antworten → Nur Text** ist der Standard. Wähle **Text und Sprachausgabe**, um fertige Antworten zusätzlich vorlesen zu lassen. Die Wahl wird in %LOCALAPPDATA%\OpenDive\voice-replies.txt gespeichert. OpenDive bevorzugt eine installierte deutsche Windows-Stimme. Sonst verwendet es die Windows-Standardstimme. Während der Wiedergabe einer Sprachantwort pausiert das Mikrofon. Zum Stoppen bleibt die Schaltfläche verfügbar.
-
-Wenn das Mikrofon stumm bleibt, überprüfe in Windows **Einstellungen → System → Sound → Eingabe** sowie **Datenschutz und Sicherheit → Mikrofon → Desktop-Apps**. Verwende eine ruhige Umgebung. Auch andere Personen oder Lautsprecher können hörbare Aufträge geben. Nach zehn Minuten endet die Sprachsitzung.
-
-## Was selbstständig funktioniert
-
-| Beispiel | Ablauf |
-| --- | --- |
-| „Wechsle zu Firefox und scrolle nach unten“ | Aktiviert das eindeutig zugeordnete offene Fenster und scrollt. |
-| „Öffne den Editor und schreibe hallo welt“ | Startet oder aktiviert den Editor. Bei passendem Feld und leerer Auswahl wird der erkannte Wortlaut eingefügt. |
-| „Klicke auf Einstellungen“ | Ein eindeutig erkanntes Navigationselement kann direkt angeklickt werden. |
-| „Fasse den Text zusammen und schreibe die Zusammenfassung in den Editor“ | Mit Chatmodell wird das aktuelle Fenster ausgewertet. Das kurze Ergebnis wird als Text an den Editor übergeben. |
-| „Mach aus dem Artikel in Firefox eine kurze Notiz im Editor“ | Mit Chatmodell kann OpenDive aus dem frei formulierten Ziel einen Ablauf für die genannten Apps planen. Firefox muss geöffnet sein. |
-
-**Automatik** gilt für Sprache. Der lokale Ablauf unterstützt bis zu zehn Teilschritte. Editor, Rechner und Paint kann OpenDive selbst starten. Andere Apps müssen laufen und ein eindeutig zuordenbares Fenster haben. Bei mehreren passenden Fenstern stoppt der Auftrag. Verweigert Windows den Fokuswechsel, aktiviere die angezeigte App binnen acht Sekunden mit **Alt + Tab**. Unerwartete Fensterwechsel oder Mausbewegungen unterbrechen die Arbeit.
-
-Automatisch freigegeben werden Scrollen, geprüfte kurze Diktate und eine begrenzte Liste eindeutig benannter Navigationselemente, etwa Hilfe, Einstellungen und Suche. OpenDive prüft dabei den Windows-Bedienelementtyp und die Position. Reine Bildkoordinaten, unklare Aktionen und andere Klicks benötigen eine Vorschau mit **„Bestätigen“** oder **„Abbrechen“**. Eine Freigabe läuft nach 15 Sekunden ab. Eine sichere Einschätzung aller Auswirkungen beliebiger Apps ist nicht möglich.
-
-Im Modus **Manuell** wird jede Eingabe bestätigt. **Nur zeigen** lässt keine Eingaben zu. Getippte Aufträge mit **Enter** bleiben im einzelnen Fenster und benötigen für Eingaben **F8**. **Strg + Alt + D** ruft die Leiste auf. **Esc** stoppt die Sitzung. Globale Tastenkombinationen sind nur verfügbar, wenn Windows sie freigibt.
-
-## Anbieter und Kosten
-
-Klicke auf **Windows lokal**, um das Profil zu wechseln. Die Modell-ID ist editierbar. Prüfe, welche Modelle dein Server anbietet. Ein eingegebener Schlüssel bleibt im Arbeitsspeicher der App. Die App schreibt ihn nicht in die Projektdateien. Beim Wechsel der eigenen URL wird der manuell eingegebene Schlüssel entfernt.
-
-| Profil | Einrichtung |
-| --- | --- |
-| Windows lokal | Windows UI Automation und Windows-Texterkennung. Keine Modellanfrage. |
-| Ollama + OCR | Semantische Suche per Text oder Sprache, nur zum Markieren. Verwendet standardmäßig nomic-embed-text auf Port 11434. Mit OPENDIVE_EMBED_MODEL und OPENDIVE_EMBED_PORT einstellbar. |
-| Ollama | Lokaler Chatserver auf Port 11434. Modell-ID eines installierten Modells eintragen. |
-| Local API / LM Studio | Lokalen Chat-Completions-Server starten, Modell laden und dessen ID eintragen. Standardport 1234, einstellbar mit OPENDIVE_PORT. |
-| OpenAI | Responses API. Schlüssel im Feld oder OPENAI_API_KEY. |
-| Gemini | Chat-Completions-Schnittstelle. Schlüssel im Feld oder GEMINI_API_KEY. |
-| Claude | Messages API. Schlüssel im Feld oder ANTHROPIC_API_KEY. |
-| OpenRouter | Schlüssel im Feld oder OPENROUTER_API_KEY. Vollständigen Modellnamen einschließlich Anbieter benutzen. |
-| Eigene API | Zuerst Basis-URL, dann Modell-ID und bei Bedarf Bearer-Key eintragen. Die Schnittstelle muss OpenAI Chat Completions und JSON-Textantworten unterstützen. |
-
-**Nur Text (OCR)** ist die Voreinstellung für Chatmodelle. Bei Bedarf erhält der Anbieter den Auftrag, bis zu 96 erkannte Textzeilen mit IDs und den bisherigen Aktionsverlauf der Aufgabe. Ein Modell darf eine ID auswählen oder antworten. OpenDive bestimmt die Position lokal. Bei **Fensterbild** geht stattdessen ein PNG des ausgewählten Fensters mit maximal 1024 Pixeln an der langen Kante an ein bildfähiges Modell. Diese Option benötigt Windows Graphics Capture und D3D11.
-
-Die App überträgt kein Mikrofon-Audio an Modellanbieter. Für die zusätzliche Ablaufplanung werden nur der erkannte Auftrag und darin genannte unterstützte App-IDs gesendet. Ein erfolgreicher Plan darf maximal sechs Schritte enthalten. Bei der Bearbeitung einzelner Schritte können die Fenster der genannten Apps wie oben beschrieben ausgelesen werden. Schalte für vollständig lokale Befehle auf **Windows lokal**.
-
-Die Standardoption **1 Schritt** begrenzt die Modellbearbeitung einer Einzelaufgabe. Mit **Max. 6 Schritte** kann bei einer einzelnen Modellaufgabe nach einer Eingabe erneut angefragt werden. Ein zusammengesetzter Sprachauftrag kann mehrere Aufgaben enthalten. Pro Sprachsitzung stehen mit Chatprofil sechs Planungs- oder Aufgabenstarts zur Verfügung. Auch lokal erledigte Teilaufgaben mit aktivem Modellprofil zählen mit. Ein Start ist keine Kostenobergrenze für den Anbieter. Für OCR- und Bildanfragen gilt die jeweils gewählte Einstellung. Es gibt keinen automatischen Anbieterwechsel.
-
-Die eigene API akzeptiert HTTPS und für localhost, 127.0.0.1 oder [::1] auch HTTP. Beispiel für PowerShell im entpackten Ordner mit einem lokalen, bereits gestarteten Server
+Install Rust stable with the MSVC toolchain and Visual Studio Build Tools with **Desktop development with C++**. In PowerShell, from the checkout, run
 
 ```powershell
-$env:OPENDIVE_BASE_URL = 'http://127.0.0.1:1234/v1'
-$env:OPENDIVE_MODEL = 'hier-die-geladene-modell-id-eintragen'
-.\opendive.exe
-```
-
-Danach **Eigene API** wählen. Ein optionaler OPENDIVE_API_KEY wird nur bei unveränderter OPENDIVE_BASE_URL übernommen. OpenDive ergänzt /chat/completions, bei einer reinen Serveradresse /v1/chat/completions. Benutzerinformationen und Query-Parameter in der URL sind gesperrt. Abweichende Authentifizierung oder andere API-Formate benötigen einen eigenen Adapter in src/model.rs.
-
-## Grenzen und Datenschutz
-
-- Keine vertraulichen Fenster auswählen. Auch erkannter Text kann private Daten enthalten. Lokale Server können Anfragen weiterleiten. Abbruch kann bereits übermittelte Daten und Kosten nicht zurückholen.
-- Die OCR-Aufnahme lässt das Ziel seinen eigenen Clientbereich rendern. Manche Apps liefern dabei keine brauchbaren Pixel. Bei gesperrter Bildaufnahme gibt es keinen Desktop-Fallback. Nutze ein normales, nicht erhöhtes Fenster.
-- Jede Aktion kann echte Auswirkungen haben. Die Prüfungen auf Fokus, Position und veränderte Ziele sind keine Garantie. Ein Klick kann im Zielprogramm unmittelbar eine Änderung auslösen. Keine Passwörter, Zahlungen, Systembefehle oder Löschvorgänge damit ausführen.
-- OpenDive ist ein unabhängiger, unsignierter Windows-Prototyp. Die Erkennung ist fehlbar. Das einzelne Wort „Shop“ wird vorsichtshalber wie „Stopp“ behandelt. Überprüfe vor dem Bestätigen auch den eingeblendeten Text. Die App führt keine Shell-Befehle aus. Diktat und Textübernahme sind auf eine Zeile und 160 UTF-16-Einheiten beschränkt.
-
-## Aus dem Quellcode bauen
-
-Benötigt werden Windows 11 x64, Rust mit MSVC-Toolchain und Edition 2024, Visual Studio C++ Build Tools und Windows SDK. Im ZIP sind der Quellcode und das deutsche Sprachpaket bereits enthalten. Ein reiner Quellcode-Checkout benötigt einmalig **Get-Speech.ps1** für die Vosk-Bibliotheken und das Sprachmodell. Beide Downloads werden vor dem Entpacken mit fest hinterlegten SHA-256-Werten geprüft.
-
-```powershell
-if (-not (Test-Path .\speech)) { .\Get-Speech.ps1 }
 cargo build --release --locked
-cargo test --release --locked
-cargo clippy --all-targets --locked -- -D warnings
+.\Get-Speech.ps1
+.\Get-Transcribe.ps1
 .\target\release\opendive.exe
 ```
 
-Der optionale Helfer Start-Opendive.ps1 startet für die semantische Suche ein eigenes lokales Ollama mit vorhandenen GGUF-Gewichten. Chat- und Embedding-Modelle sind separat einzurichten. Die [Praxistests](docs/desktop-0.6.md) beschreiben den Ablauf in Editor und Rechner. Ältere Messungen in docs beziehen sich auf frühere Versionen.
+You can skip both downloads for typed input. The first script installs Vosk and a German model for live partial transcripts. The second adds [Cohere Transcribe 2 Nano INT8](https://huggingface.co/gn64/cohere-transcribe-2-nano-onnx-int8) and ONNX Runtime for a local second pass. Both scripts verify pinned downloads with SHA-256. The speech assets live in the speech directory beside the portable executable or at the root of a source checkout. Keep them together.
 
-## Lizenz
+The interface and voice commands currently target German. The assistant can also locate English labels. The gear opens settings. Text replies are the default. Spoken replies are optional. Press **Esc** during a task to stop. If Windows has reserved a shortcut, check the actual binding in settings. OpenDive tries adding Shift.
 
-OpenDive steht unter der MIT-Lizenz in LICENSE. Für die Abhängigkeiten und das Sprachmodell gelten gesonderte Lizenzen. Siehe THIRD-PARTY-NOTICES.txt im Windows-Paket und COPYING im Modellordner.
+## Try it
+
+| Say or type | Expected behavior |
+| --- | --- |
+| Öffne den Rechner und rechne acht mal sieben | Activates Calculator, uses its buttons and checks the displayed result |
+| Zeig mir, wo ich den Verlauf finde | Finds the matching visible control in the current window |
+| Wo kann ich das exportieren? | Points to an available control and leaves the click to you |
+| Markiere den zweiten Link | Highlights a visible link in visual order |
+| Suche auf YouTube nach Katzen und öffne das erste Video | Sends the spoken search terms to YouTube and selects a visible result |
+| Öffne das erste Video auf YouTube | Looks for a visible YouTube watch link in a supported browser |
+| Wechsle zum Editor und schreibe Hallo Welt | Switches to Notepad and checks the inserted text |
+| Fasse den Text zusammen und schreibe die Zusammenfassung in den Editor | Uses the selected model to read the current window and transfer a short answer |
+
+Start from an empty editor when testing dictation. Calculator should be in standard mode. A site may require sign-in, a cookie choice or scrolling before there is a matching link. A click dismisses the highlight and reaches the app underneath.
+
+## Local models
+
+Windows-only commands, accessibility lookup, OCR and speech run without a chat model. For open-ended questions, translation across unfamiliar labels and planning, install [Ollama](https://ollama.com/) and pull a model that fits your machine. For example, on an 8 GB dedicated GPU, try
+
+```powershell
+ollama pull qwen3.5:4b
+.\Measure-Models.ps1
+```
+
+Restart OpenDive after benchmarking. The script compares up to five installed candidates on 12 synthetic German control-selection requests. It excludes warm-up and records hits, average server duration, prefill and generation time. It does not capture your screen. The local profile is tied to model digests. The profile measures a small task sample. Actual performance depends on screen complexity, model load time, context length, drivers and free memory.
+
+At startup OpenDive checks the local Ollama catalog on port 11434. It uses dedicated video memory and available RAM to filter known model families. Among measured candidates, it prefers higher accuracy and then lower latency. With no suitable measurements it may suggest an unmeasured model by size. With no suitable model it starts in Windows-only mode. Set **OPENDIVE_OFFLINE=1** to skip discovery. This setting does not block explicit website requests or manually selected providers. No weights are pulled on startup.
+
+## Providers and privacy
+
+Open the gear and select Windows local, Ollama, Local API, OpenAI, Gemini, Claude, OpenRouter or a custom OpenAI-compatible endpoint. Use a valid model ID for your account. The local compatible endpoint defaults to port 1234. Set OPENDIVE_PORT to change it. Custom endpoints support HTTPS and loopback HTTP. You can set OPENDIVE_BASE_URL, OPENDIVE_MODEL and OPENDIVE_API_KEY. Keep keys out of source control.
+
+Audio stays on the PC. A model request can include the instruction, previous steps and visible text or a screenshot of the selected window, depending on the mode. Remote providers may bill requests and retain data under their own policies. Avoid sensitive windows. OCR and screenshots can include private content. Selecting Windows-only mode disables chat-model calls.
+
+## Scope
+
+OpenDive uses bounded task plans, Windows accessibility information, OCR and optional model inference. It can switch between uniquely identified windows, start selected applications, show suggestions, scroll, click and dictate. It checks the active window and target before acting. Automatic mode handles verified navigation and some routine actions directly. Other actions need review. Moving the mouse interrupts execution. A highlighted suggestion remains available while you move toward it.
+
+This is experimental software. Not every app exposes controls, and a model can select the wrong one. Windows may block foreground activation, elevated windows and global shortcuts. Password managers, payments, security dialogs and unattended high-impact actions are outside the intended use. Keep the desktop supervised.
+
+## Development
+
+```powershell
+cargo fmt --check
+cargo test --locked --release
+cargo clippy --locked --all-targets --all-features -- -D warnings
+.\target\release\opendive.exe --smoke | Out-Null
+.\target\release\latency.exe replay .\tests\voice\order.pcm
+```
+
+See [speech](docs/live-0.4.md), [automation](docs/automation-0.5.md) and [desktop integration](docs/desktop-0.6.md) for implementation details and test limits.
+
+The application source is [MIT licensed](LICENSE). Third-party binaries and model weights have separate licenses. Speech installers preserve the supplied model licenses and ONNX Runtime notices.

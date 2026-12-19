@@ -6,6 +6,9 @@ use std::collections::VecDeque;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Switch(String),
+    Calculate(crate::calculator::Expression),
+    Website(crate::web::Site),
+    Search(crate::web::Site, String),
     Task(String),
     Read(String),
     InsertAnswer,
@@ -44,6 +47,9 @@ pub fn app_name(name: &str) -> String {
         "edge" | "microsoft edge" => "msedge",
         "mozilla firefox" => "firefox",
         "word" | "microsoft word" => "winword",
+        "chat gpt" | "chat g p t" | "chat g. p. t." => "chatgpt",
+        "diskord" | "disk ort" | "dis cord" => "discord",
+        "sportifi" | "sportify" | "sportiv i" | "spot if i" | "spotty fi" => "spotify",
         "visual studio code" | "vs code" | "v s code" => "code",
         "datei explorer" | "datei-explorer" | "windows explorer" => "explorer",
         "powerpoint" => "powerpnt",
@@ -65,6 +71,8 @@ fn app_target(s: &str) -> Option<String> {
         "geh zu ",
         "gehe zu ",
         "starte ",
+        "startet ",
+        "oeffne ",
         "öffnet ",
         "öffne ",
         "öffnen ",
@@ -112,6 +120,8 @@ fn app_target(s: &str) -> Option<String> {
                         | "chatgpt"
                 )
                 && !s.contains("die app ")
+                && crate::apps::candidates(&name).is_empty()
+                && crate::apps::installed(&name).is_none()
             {
                 return None;
             }
@@ -122,6 +132,21 @@ fn app_target(s: &str) -> Option<String> {
 }
 fn action_start(s: &str) -> bool {
     [
+        "rechne ",
+        "rechnen ",
+        "rechnet ",
+        "berechne ",
+        "kalkuliere ",
+        "oeffne ",
+        "starte bitte ",
+        "markiere ",
+        "wo kann ich ",
+        "wo finde ich ",
+        "wo ist ",
+        "wie kann ich ",
+        "umkreise ",
+        "öffnen ",
+        "startet ",
         "wechsel ",
         "wechselt ",
         "wechsle ",
@@ -140,6 +165,7 @@ fn action_start(s: &str) -> bool {
         "zeige ",
         "zeig ",
         "suche ",
+        "such ",
         "fasse ",
         "lies ",
         "füge ",
@@ -238,7 +264,9 @@ fn append(plan: &mut VecDeque<Step>, sentence: &str) -> Result<()> {
                     | "die übersetzung"
                     | "den titel"
                     | "die zahl"
-            ) && plan.iter().any(|a| matches!(a, Step::Task(_)))
+            ) && plan
+                .iter()
+                .any(|a| matches!(a, Step::Task(_) | Step::Calculate(_)))
             {
                 plan.push_back(Step::InsertAnswer);
             } else {
@@ -262,7 +290,25 @@ fn append(plan: &mut VecDeque<Step>, sentence: &str) -> Result<()> {
     Ok(())
 }
 pub fn compile(text: &str) -> Result<VecDeque<Step>> {
-    let normalized = text.trim().to_lowercase();
+    let raw = text.trim().to_lowercase();
+    let mut normalized = raw.as_str();
+    while let Some(tail) = [
+        "ähm, ",
+        "äh, ",
+        "ähm ",
+        "äh ",
+        "bitte ",
+        "kannst du bitte ",
+        "könntest du bitte ",
+    ]
+    .iter()
+    .find_map(|p| normalized.strip_prefix(p))
+    {
+        normalized = tail;
+    }
+    let normalized = normalized
+        .replace("zeig mir, ", "zeig mir ")
+        .replace("zeige mir, ", "zeige mir ");
     ensure!(
         !normalized.is_empty() && normalized.len() <= 2048,
         "Auftrag leer oder zu lang."
@@ -270,6 +316,73 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
     let mut plan = VecDeque::new();
     let parts = clauses(&normalized);
     for clause in &parts {
+        if let Some(expr) = crate::calculator::parse(clause) {
+            if !matches!(plan.back(),Some(Step::Switch(name)) if name=="calculator") {
+                plan.push_back(Step::Switch("calculator".into()));
+            }
+            plan.push_back(Step::Calculate(expr));
+            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            continue;
+        }
+        let utterance = clause.trim_start_matches("bitte ");
+        let prior = match plan.back() {
+            Some(Step::Website(site)) => Some(*site),
+            _ => None,
+        };
+        if let Some((site, query)) = crate::web::search_command(utterance, prior) {
+            if prior == Some(site) {
+                plan.pop_back();
+            }
+            plan.push_back(Step::Search(site, query.to_owned()));
+            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            continue;
+        }
+        if crate::controls::selector(utterance).is_some_and(|s| s.role == "video")
+            && [
+                "öffne ",
+                "öffnet ",
+                "starte ",
+                "spiele ",
+                "spiel ",
+                "klicke ",
+                "klick ",
+                "zeige ",
+                "zeig ",
+                "markiere ",
+            ]
+            .iter()
+            .any(|p| utterance.starts_with(p))
+            && !utterance.contains("nicht ")
+            && (utterance.contains("auf youtube")
+                || utterance.contains("auf you tube")
+                || utterance.contains("bei youtube"))
+        {
+            if !matches!(
+                plan.back(),
+                Some(
+                    Step::Website(crate::web::Site::YouTube)
+                        | Step::Search(crate::web::Site::YouTube, _)
+                )
+            ) {
+                plan.push_back(Step::Website(crate::web::Site::YouTube));
+            }
+            let verb = if utterance.starts_with("zeig") || utterance.starts_with("markiere") {
+                "Zeige mir"
+            } else {
+                "Klicke auf"
+            };
+            let subject = utterance
+                .split_once(' ')
+                .map_or(utterance, |(_, subject)| subject);
+            plan.push_back(Step::Task(format!("{verb} {subject}")));
+            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            continue;
+        }
+        if let Some(site) = crate::web::command(clause) {
+            ensure!(plan.len() < MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            plan.push_back(Step::Website(site));
+            continue;
+        }
         // Do not guess a destination if a conjunction or application name was lost.
         if (clause.starts_with("öffne ") || clause.starts_with("öffnet "))
             && clause.contains(" und ")
@@ -291,7 +404,8 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
             }
         }
         ensure!(
-            plan.iter().any(|s| matches!(s, Step::Read(_))),
+            plan.iter()
+                .any(|s| matches!(s, Step::Read(_) | Step::Calculate(_))),
             "Keine lesbare Quelle genannt."
         );
     }
@@ -365,6 +479,37 @@ pub fn navigation(name: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn search_and_select() {
+        let steps =
+            compile("Öffne YouTube und suche nach Katzen und öffne das zweite Video").unwrap();
+        assert_eq!(
+            steps[0],
+            Step::Search(crate::web::Site::YouTube, "katzen".into())
+        );
+        assert!(matches!(steps[1],Step::Task(ref s) if s=="Klicke auf zweite video"));
+        assert_eq!(steps.len(), 2);
+    }
+    #[test]
+    fn video_and_guide() {
+        for verb in ["öffne", "zeige mir"] {
+            let v = compile(&format!(
+                "{verb} das erste Video, das du auf YouTube findest"
+            ))
+            .unwrap();
+            assert!(matches!(v[0], Step::Website(crate::web::Site::YouTube)));
+            let Step::Task(ref s) = v[1] else { panic!() };
+            assert_eq!(s.starts_with("Zeige"), verb == "zeige mir");
+        }
+        assert!(matches!(
+            crate::intent::parse("Wo kann ich das exportieren?"),
+            crate::intent::Intent::Label {
+                guide: true,
+                name: "exportieren",
+                ..
+            }
+        ));
+    }
+    #[test]
     fn chain() {
         assert_eq!(
             compile("öffne den editor und schreibe hallo welt und wechsle zum rechner").unwrap(),
@@ -383,6 +528,43 @@ mod tests {
         assert_eq!(compile("schreibe katzen und hunde").unwrap().len(), 1);
     }
     #[test]
+    fn websites_route_before_window_search() {
+        let open = Step::Website(crate::web::Site::YouTube);
+        for words in [
+            "öffne youtube",
+            "öffne you tube und",
+            "eröffne you tube",
+            "oeffne youtube",
+        ] {
+            let plan = compile(words).unwrap();
+            assert!(!needs_planning(words, &plan));
+            assert_eq!(plan.len(), 1);
+            assert_eq!(plan[0], open);
+        }
+        assert_eq!(
+            compile("öffne you tube und scrolle nach unten").unwrap(),
+            [open, Step::Task("Scrolle nach unten".into())]
+        );
+        assert!(matches!(
+            compile("schreibe öffne youtube").unwrap()[0],
+            Step::Task(_)
+        ));
+        assert!(matches!(compile("öffne hilfe").unwrap()[0], Step::Task(_)));
+    }
+    #[test]
+    fn calculation_in_context() {
+        for t in [
+            "öffne den rechner und rechne 3 plus 4 aus",
+            "öffne den taschenrechner und berechne drei plus vier",
+            "was ist 3+4",
+        ] {
+            let q = compile(t).unwrap();
+            assert!(
+                matches!(q.as_slices().0,[Step::Switch(id),Step::Calculate(e)] if id=="calculator" && e.label()=="3 + 4")
+            );
+        }
+    }
+    #[test]
     fn recognition_variants() {
         let q=compile("öffne den editor und klicke auf hilfe und öffnet den rechner und klicke auf einstellungen").unwrap();
         assert_eq!(q[2], Step::Switch("calculator".into()));
@@ -390,6 +572,14 @@ mod tests {
             .unwrap();
         assert!(matches!(q[0], Step::Read(_)));
         assert_eq!(q[2], Step::InsertAnswer);
+    }
+    #[test]
+    fn calculation_transfer() {
+        let steps =
+            compile("rechne neun mal vier und schreibe das ergebnis in den editor").unwrap();
+        assert!(matches!(steps[1], Step::Calculate(_)));
+        assert_eq!(steps[2], Step::Switch("notepad".into()));
+        assert_eq!(steps[3], Step::InsertAnswer);
     }
     #[test]
     fn transfer_is_data() {
@@ -468,7 +658,11 @@ pub fn allowed(text: &str) -> Vec<String> {
 
 pub fn needs_planning(text: &str, steps: &VecDeque<Step>) -> bool {
     let ids = allowed(text);
-    if ids.is_empty() {
+    if ids.is_empty()
+        || steps
+            .iter()
+            .any(|s| matches!(s, Step::Website(_) | Step::Search(..)))
+    {
         return false;
     }
     if ids.iter().any(|id| {

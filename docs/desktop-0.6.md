@@ -1,23 +1,27 @@
-# OpenDive 0.6.0 auf Windows 11 x64
+# Windows desktop integration
 
-## Praxistest am 19. Dezember 2026
+OpenDive uses native Win32 windows, system hotkeys, UI Automation and Windows OCR. It runs in the current interactive desktop at the user's normal integrity level. An administrator session is unnecessary.
 
-Der Test verwendete den echten Windows-Editor und den Windows-Rechner. Die Testversion speiste eine synthetische deutsche Aufnahme in 40-ms-Blöcken in den lokalen Vosk-Decoder ein. Sie ersetzte dabei den Mikrofoneingang. Die erkannten Wörter, der Ablauf, die Fensterwechsel und die Eingaben liefen über die App. Die Sprachqualität mit einem konkreten Headset lässt sich damit nicht beurteilen.
+## Controls
 
-**Auftrag** „Öffne den Editor und schreibe hallo welt und öffne den Rechner.“
+| Shortcut | Purpose |
+| --- | --- |
+| Ctrl + Alt + D | Bring up the input bar with the current app selected |
+| Ctrl + Alt + M | Start or stop the microphone |
+| Ctrl + Alt + Space | Select the focused window during manual targeting |
+| F8 | Approve a pending action |
+| Escape | Cancel an active task or minimize the idle bar |
 
-- Eine ältere Instanz belegte beide Standardkombinationen. Strg + Alt + Umschalt + M startete und stoppte die Sitzung aus dem Rechner. Strg + Alt + Umschalt + D stellte die minimierte Leiste wieder her und zeigte Calculator als Ziel.
-- Mit geöffnetem, minimiertem und vorher geschlossenem Editor wurde der Text jeweils im Dokument ausgelesen. In allen drei Fällen stand dort exakt „hallo welt“ und anschließend war der Rechner im Vordergrund. Für diese drei Schritte war keine Freigabe erforderlich.
-- Ein früherer Durchlauf ergab „hallo tttt“. Seit der Korrektur sendet OpenDive einzelne Zeichen und prüft das Ergebnis über Windows UI Automation. Bei einer Abweichung stoppt es vor dem nächsten Schritt.
-- Ein im Hintergrund ausgelöster Mikrofonklick erhielt nicht immer die Windows-Berechtigung zum Fokuswechsel. Bei ausbleibendem Fokus zeigt OpenDive an, welches Fenster du mit Alt + Tab aktivieren kannst. Der Test mit dem globalen Mikrofon-Hotkey gelang.
-- 42 automatisierte Tests bestanden. Anbieterprofile werden mit lokalen Testservern geprüft. Die Ergebnisse belegen keine allgemeine Kompatibilität mit beliebigen Apps.
+The first two shortcuts try an additional Shift modifier when occupied. Settings show the registered combinations. Avoid running multiple copies.
 
-## Selbst testen
+The bar follows the foreground monitor during a task. A click-through marker and caption leave the app underneath interactive. A temporary mouse hook detects clicks and scrolling only while a read-only marker is shown. It passes input through and stores no coordinates or click history. The marker also times out after one minute.
 
-1. Stelle sicher, dass ein einzelner leerer Editor mit Einfügemarke und ein Rechner geöffnet sind. Arbeite ohne vertrauliche Dokumente. Die Testversion bedient echte Fenster.
-2. Installiere bei einem frischen Checkout das Sprachpaket wie in der README beschrieben.
-3. Baue mit `cargo build --release --locked --features desktop-test` und starte `target\release\opendive.exe`. Die Leiste zeigt „Testaufnahme“ an.
-4. Aktiviere den Rechner und drücke die angezeigte Mikrofon-Kombination. Lass die Maus während der Ausführung ruhen. Prüfe nach der Antwort das Dokument und das aktive Fenster. Beende die Sitzung mit derselben Kombination.
-5. Baue danach mit `cargo build --release --locked` wieder die reguläre Mikrofonversion.
+## Windows and applications
 
-Die Testdatei `tests/voice/order.pcm` enthält künstlich erzeugte Sprache (Piper, Thorsten Medium, Deutsch, 16 kHz, Mono, 16 Bit PCM, little-endian). Die reguläre EXE nutzt die Aufnahme nicht.
+Running applications are matched by executable name and known aliases. Windows Calculator, Paint and Notepad have built-in launch paths. Other applications can be launched by a matching machine-wide App Paths registration under Program Files. Arbitrary command lines and user-provided executable paths are rejected. Some Store apps, launchers and multi-window apps need manual activation.
+
+Explicit searches send the requested query to YouTube, GitHub or Google. Website requests use fixed HTTPS destinations and the Windows default browser. A foreground browser and stable title are required for follow-up actions. A title alone does not authenticate a website. Do not rely on this mechanism for security decisions.
+
+## Performance
+
+Measure recognition, control lookup, OCR, warm and cold inference and action verification separately. Prefill measures processing of input tokens. It excludes audio endpoint detection, model loading, output generation and the application response. For routine actions the shortest route is often a verified accessible control without a model call.

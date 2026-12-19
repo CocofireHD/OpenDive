@@ -38,9 +38,12 @@ const MINIMIZE: usize = 213;
 const CLOSE: usize = 214;
 pub const SETTINGS: usize = 216;
 pub const REPLIES: usize = 217;
+pub const ASR: usize = 220;
 pub const AUTO: usize = 218;
 const W: i32 = 552;
 const H: i32 = 188;
+const COMPACT: i32 = 60;
+const LIVE_W: i32 = 444;
 const BG: u32 = 0x181818;
 const FIELD: u32 = 0x252525;
 const INK: u32 = 0xfafafa;
@@ -192,6 +195,10 @@ fn draw_panel(h: HWND, dc: HDC) {
     let offset = extra(choice, expanded);
     let muted = (13, 400, MUTE);
     fill(dc, rect(0, 0, W, H + offset), BG, 0);
+    if !expanded {
+        fill(dc, rect(0, 0, W, COMPACT), FIELD, COMPACT);
+        return;
+    }
     waves(dc, 21, 26, 0, false);
     label(dc, rect(58, 8, 105, 34), "OpenDive", (17, 630, INK), MID);
     if state & 8192 != 0 && state & 1024 == 0 {
@@ -303,12 +310,18 @@ fn draw_button(d: &DRAWITEMSTRUCT, state: usize) {
     let mut r = d.rcItem;
     let control = matches!(id, ARM | VOICE);
     let top = matches!(id, SETTINGS | CLOSE | MINIMIZE);
-    let base = if control { FIELD } else { BG };
+    let base = if control || state & 512 == 0 {
+        FIELD
+    } else {
+        BG
+    };
     fill(dc, r, base, 0);
     let down = d.itemState & ODS_SELECTED != 0;
     let focused = d.itemState & ODS_FOCUS != 0;
     let bg = if down {
         DIM
+    } else if id == VOICE && state & 512 == 0 {
+        FIELD
     } else if id == VOICE {
         INK
     } else if id == ARM {
@@ -363,7 +376,7 @@ fn draw_button(d: &DRAWITEMSTRUCT, state: usize) {
                 dc,
                 rect(2, 0, 22, 34),
                 if id == PROVIDER {
-                    if state & 255 == 0 {
+                    if state & 255 <= 2 {
                         "\u{e7f8}"
                     } else {
                         "\u{e753}"
@@ -412,13 +425,7 @@ unsafe extern "system" fn input_proc(
                 let mut r = RECT::default();
                 GetClientRect(h, &mut r);
                 r.left += px(3);
-                label(
-                    dc,
-                    r,
-                    "Sprich oder tippe deinen Auftrag …",
-                    (17, 400, 0xa6a6a6),
-                    MID,
-                );
+                label(dc, r, "Computer steuern", (17, 400, 0xa6a6a6), MID);
                 if own {
                     ReleaseDC(h, dc);
                 }
@@ -510,12 +517,12 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: usize, lp: isize) 
                 let y = (lp >> 16) as i16 as i32;
                 let mut client = RECT::default();
                 GetClientRect(h, &mut client);
-                if client.right == px(520) {
-                    if (px(30)..px(80)).contains(&y) && (px(420)..px(510)).contains(&x) {
+                if client.right == px(LIVE_W) {
+                    if (px(7)..px(51)).contains(&y) && (px(350)..px(437)).contains(&x) {
                         PostMessageW(
                             GetWindowLongPtrW(h, GWLP_USERDATA) as HWND,
                             PICK,
-                            if x < px(464) { 2 } else { 0 },
+                            if x < px(394) { 2 } else { 0 },
                             0,
                         );
                     }
@@ -543,33 +550,60 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: usize, lp: isize) 
                 let mut r = RECT::default();
                 GetClientRect(h, &mut r);
                 fill(dc, r, 0, 0);
-                if r.right == px(520) {
+                if r.right == px(LIVE_W) {
                     let s = text(h);
                     let (head, body) = s.split_once('\n').unwrap_or((&s, ""));
                     let level = (GetPropW(h, w!("Level")) as usize).saturating_sub(1) as u8;
-                    fill(dc, r, BG, 44);
-                    waves(dc, 18, 55, level, true);
-                    label(dc, rect(62, 12, 348, 21), head, (14, 550, ACCENT), MID);
+                    fill(dc, r, 0x535353, 54);
+                    InflateRect(&mut r, -px(1), -px(1));
+                    fill(dc, r, FIELD, 52);
+                    waves(dc, 16, 29, level, true);
+                    let height = r.bottom * 96 / GetDpiForSystem() as i32;
+                    if height < 65 {
+                        label(dc, rect(56, 7, 288, 44), body, (16, 450, INK), MID);
+                    } else {
+                        label(dc, rect(56, 9, 288, 20), head, (13, 500, MUTE), MID);
+                        label(
+                            dc,
+                            rect(56, 32, 288, height - 37),
+                            body,
+                            (16, 450, INK),
+                            DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL,
+                        );
+                    }
+                    icon(dc, rect(350, 9, 40, 40), "\u{e765}", 19, INK);
+                    fill(dc, rect(396, 10, 38, 38), INK, 38);
+                    fill(dc, rect(409, 23, 12, 12), BG, 4);
+                } else if r.right == px(314) {
+                    fill(dc, r, 0xf5f5f5, 28);
                     label(
                         dc,
-                        rect(62, 36, 348, (r.bottom * 96 / GetDpiForSystem() as i32) - 43),
-                        body,
-                        (16, 450, INK),
+                        rect(15, 10, 284, 50),
+                        &text(h),
+                        (17, 500, 0x151515),
                         DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL,
                     );
-                    icon(dc, rect(420, 34, 40, 42), "\u{e765}", 20, MUTE);
-                    fill(dc, rect(464, 34, 42, 42), INK, 42);
-                    fill(dc, rect(478, 48, 14, 14), BG, 4);
-                } else if r.right <= px(60) {
-                    for (inset, c) in [(1, BG), (3, MINT), (6, BG), (7, 0)] {
+                } else if r.right == px(104) {
+                    for (inset, c) in [(1, BG), (3, ACCENT), (6, BG), (7, 0)] {
                         fill(
                             dc,
-                            rect(inset, inset, 44 - 2 * inset, 44 - 2 * inset),
+                            rect(inset, inset, 104 - 2 * inset, 54 - 2 * inset),
                             c,
                             44,
                         );
                     }
-                    fill(dc, rect(20, 20, 4, 4), MINT, 4);
+                    for i in 0..12 {
+                        for x in [52 - i, 52 + i] {
+                            fill(dc, rect(x - 2, 49 + i, 5, 5), BG, 5);
+                        }
+                    }
+                    for i in 0..12 {
+                        for x in [52 - i, 52 + i] {
+                            fill(dc, rect(x - 1, 50 + i, 3, 3), ACCENT, 3);
+                        }
+                    }
+                    fill(dc, rect(49, 52, 7, 23), BG, 7);
+                    fill(dc, rect(51, 52, 3, 21), ACCENT, 3);
                 } else {
                     fill(dc, r, BG, 28);
                     let s = text(h);
@@ -626,6 +660,7 @@ pub struct Panel {
     pub choice: usize,
     pub follow: bool,
     pub speak: bool,
+    pub nano: bool,
     pub mode: usize,
     pub text_only: bool,
     pub expanded: bool,
@@ -736,6 +771,7 @@ impl Panel {
             button(PROVIDER, "Windows lokal", rect(18, 120, 174, 34));
             button(ACT, "Steuern", rect(386, 120, 148, 34));
             button(FORMAT, "", rect(0, 0, 1, 1));
+            button(ASR, "", rect(0, 0, 1, 1));
             button(REPLIES, "", rect(0, 0, 1, 1));
             button(FOLLOW, "", rect(0, 0, 1, 1));
             for (id, len) in [(MODEL, 180), (URL, 512), (SECRET, 1024)] {
@@ -811,6 +847,7 @@ impl Panel {
                 follow: false,
                 mode: AUTO,
                 speak: crate::reply::enabled(),
+                nano: crate::transcribe::enabled(),
                 text_only: true,
                 expanded: false,
                 shortcut: Binding::Denied,
@@ -848,6 +885,8 @@ impl Panel {
     }
     pub fn status(&self, s: &str) {
         unsafe {
+            let compact = !self.expanded;
+            let response = compact && !s.is_empty();
             let extended = s.chars().count() > 68;
             let off = extra(self.choice, self.expanded);
             let extra_height = if s.chars().count() > 128 {
@@ -861,7 +900,7 @@ impl Panel {
                 self.field(STATUS),
                 null_mut(),
                 px(22),
-                px(158 + off),
+                px(if compact { COMPACT + 3 } else { 158 + off }),
                 px(W - 44),
                 px(25 + extra_height),
                 SWP_NOZORDER | SWP_NOACTIVATE,
@@ -872,12 +911,40 @@ impl Panel {
                 0,
                 0,
                 px(W),
-                px(H + off + extra_height),
+                px(if compact {
+                    COMPACT + if response { 36 + extra_height } else { 0 }
+                } else {
+                    H + off + extra_height
+                }),
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
             );
 
             SetWindowTextW(self.field(STATUS), wide(s).as_ptr());
+            ShowWindow(
+                self.field(STATUS),
+                if response || !compact {
+                    SW_SHOWNOACTIVATE
+                } else {
+                    SW_HIDE
+                },
+            );
+            if compact {
+                let height = COMPACT + if response { 36 + extra_height } else { 0 };
+                let radius = if response { 32 } else { COMPACT };
+                let region =
+                    CreateRoundRectRgn(0, 0, px(W) + 1, px(height) + 1, px(radius), px(radius));
+                SetWindowRgn(self.main, region, 1);
+            } else {
+                SetWindowRgn(self.main, null_mut(), 1);
+            }
         }
+    }
+    pub fn select_local(&mut self, name: String) {
+        self.models[0] = name;
+        self.follow = true;
+        self.choose(1);
+        self.expanded = false;
+        self.refresh();
     }
     pub fn choose(&mut self, choice: usize) {
         unsafe {
@@ -945,6 +1012,26 @@ impl Panel {
     pub fn options(&mut self, id: usize) {
         match id {
             SETTINGS => self.expanded = !self.expanded,
+            ASR => {
+                if let Some(i) = self.menu(
+                    ASR,
+                    &["Vosk · Live", "Cohere Transcribe 2 Nano · lokal"],
+                    usize::from(self.nano),
+                ) {
+                    if i == 1 && !crate::transcribe::installed() {
+                        self.status(
+                            "Sprachpaket fehlt. Starte Get-Transcribe.ps1 im OpenDive-Ordner.",
+                        );
+                        return;
+                    }
+                    self.nano = i == 1;
+                    if crate::transcribe::save(self.nano).is_err() {
+                        self.refresh();
+                        self.status("Spracherkennung nur für diese Sitzung geändert.");
+                        return;
+                    }
+                }
+            }
             REPLIES => {
                 if let Some(i) = self.menu(
                     REPLIES,
@@ -962,11 +1049,7 @@ impl Panel {
             ACT => {
                 if let Some(i) = self.menu(
                     ACT,
-                    &[
-                        "Nur zeigen",
-                        "Jeden Schritt bestätigen",
-                        "Automatik per Sprache",
-                    ],
+                    &["Nur zeigen", "Jeden Schritt bestätigen", "Automatik"],
                     if self.mode == AUTO {
                         2
                     } else {
@@ -1074,9 +1157,17 @@ impl Panel {
                 },
             );
             set(
+                ASR,
+                if self.nano {
+                    "Cohere Transcribe 2 Nano"
+                } else {
+                    "Spracherkennung   ·   Vosk"
+                },
+            );
+            set(
                 REPLIES,
                 if self.speak {
-                    "Antworten    ·    Text und Sprachausgabe"
+                    "Antworten   ·   Text und Stimme"
                 } else {
                     "Antworten    ·    Nur Text"
                 },
@@ -1120,14 +1211,32 @@ impl Panel {
                         },
                 );
             };
-            place(TARGET, 157, 17, 245, 21, self.quick.is_some());
+            let full = self.expanded;
+            place(TARGET, 157, 17, 245, 21, full && self.quick.is_some());
+            place(PROVIDER, 18, 120, 174, 34, full);
+            place(ACT, 386, 120, 148, 34, full);
+            place(MINIMIZE, 458, 8, 36, 36, full);
+            if full {
+                place(EDIT, 31, 71, 390, 26, true);
+                place(SETTINGS, 416, 8, 36, 36, true);
+                place(CLOSE, 500, 8, 36, 36, true);
+                place(ARM, 436, 62, 42, 42, true);
+                place(VOICE, 485, 62, 42, 42, true);
+            } else {
+                place(EDIT, 23, 18, 342, 26, true);
+                place(SETTINGS, 371, 12, 36, 36, true);
+                place(VOICE, 411, 10, 40, 40, true);
+                place(ARM, 456, 10, 40, 40, true);
+                place(CLOSE, 499, 12, 36, 36, true);
+            }
             place(FORMAT, 18, 174, if multi { 250 } else { 516 }, 35, active);
             place(FOLLOW, 282, 174, 252, 35, multi);
             let y = if custom { 314 } else { 247 };
             place(MODEL, 30, y, if key { 226 } else { 490 }, 23, active);
             place(SECRET, 294, y, 228, 23, key && active);
             place(URL, 30, 247, 490, 23, custom && active);
-            place(REPLIES, 18, 82 + offset, 516, 35, self.expanded);
+            place(ASR, 18, 82 + offset, 246, 35, self.expanded);
+            place(REPLIES, 272, 82 + offset, 262, 35, self.expanded);
             set(
                 KEY_HINT,
                 &format!(
@@ -1165,6 +1274,8 @@ impl Panel {
                 "Testaufnahme · Leerer Editor → hallo welt → Rechner"
             } else if self.embed {
                 "Lokale Textsuche mit Ollama"
+            } else if self.choice == 1 && self.text_only {
+                "Ollama erhält Fenstertext. Sprache bleibt auf diesem PC."
             } else if self.choice > 0 && self.text_only {
                 "Der Anbieter erhält Auftrag und Fenstertext. Audio bleibt lokal."
             } else if self.choice > 0 {
@@ -1176,7 +1287,7 @@ impl Panel {
             } else {
                 "Nur Markierungen und Antworten. Keine Eingaben."
             };
-            self.status(hint);
+            self.status(if self.expanded { hint } else { "" });
             RedrawWindow(
                 self.main,
                 null(),
@@ -1246,11 +1357,20 @@ impl Panel {
                 &mut info,
             );
             let work = info.rcWork;
-            let x = (work.left + work.right - px(520)) / 2;
+            let x = (work.left + work.right - px(LIVE_W)) / 2;
+            let caption = body;
+            let marking = p.is_some() && head.starts_with("Markiert");
+            let body = if marking {
+                "Markiert · Zum Ausblenden klicken"
+            } else {
+                body
+            };
             let height = match body.chars().count() {
-                0..=96 => 110,
-                97..=158 => 150,
-                _ => 192,
+                0..=33 if head == "Hört zu" || marking => 58,
+                0..=57 => 88,
+                58..=110 => 124,
+                111..=164 => 164,
+                _ => 207,
             };
             let y = if p.is_some_and(|(_, y)| y < work.top + px(height + 26)) {
                 work.bottom - px(height + 17)
@@ -1263,20 +1383,46 @@ impl Panel {
                 HWND_TOPMOST,
                 x,
                 y,
-                px(520),
+                px(LIVE_W),
                 px(height),
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             InvalidateRect(self.picker, null(), 0);
             UpdateWindow(self.picker);
+            if let Some((cx, cy)) = p.filter(|_| marking) {
+                let left = if cx + px(400) < work.right {
+                    cx + px(67)
+                } else {
+                    cx - px(381)
+                };
+                let top = if cy - px(85) > work.top {
+                    cy - px(85)
+                } else {
+                    cy + px(42)
+                };
+                SetWindowTextW(self.bar, wide(caption).as_ptr());
+                SetWindowPos(
+                    self.bar,
+                    HWND_TOPMOST,
+                    left,
+                    top,
+                    px(314),
+                    px(68),
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                InvalidateRect(self.bar, null(), 0);
+                UpdateWindow(self.bar);
+            } else {
+                ShowWindow(self.bar, SW_HIDE);
+            }
             if let Some((x, y)) = p {
                 SetWindowPos(
                     self.ring,
                     HWND_TOPMOST,
-                    x - px(22),
-                    y - px(22),
-                    px(44),
-                    px(44),
+                    x - px(52),
+                    y - px(27),
+                    px(104),
+                    px(76),
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
                 InvalidateRect(self.ring, null(), 0);
@@ -1325,10 +1471,10 @@ impl Panel {
                 SetWindowPos(
                     self.ring,
                     HWND_TOPMOST,
-                    x - px(22),
-                    y - px(22),
-                    px(44),
-                    px(44),
+                    x - px(52),
+                    y - px(27),
+                    px(104),
+                    px(76),
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
                 InvalidateRect(self.ring, null(), 0);
@@ -1382,7 +1528,14 @@ fn panel_profiles_and_layout() -> Result<()> {
             let mut r = RECT::default();
             GetClientRect(panel.main, &mut r);
             assert_eq!(r.right, px(W));
-            assert_eq!(r.bottom, px(H + extra(profile, panel.expanded)));
+            assert_eq!(
+                r.bottom,
+                px(if panel.expanded {
+                    H + extra(profile, true)
+                } else {
+                    COMPACT
+                })
+            );
             if profile == PROVIDERS.len() {
                 SetWindowTextW(panel.field(URL), w!("https://example.org/v1"));
                 SetWindowTextW(panel.field(MODEL), w!("my-model"));

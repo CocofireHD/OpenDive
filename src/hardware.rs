@@ -1,0 +1,168 @@
+//! Prefer measured local models. Fall back to a conservative memory budget.
+//! Never pull weights, start a daemon, or select a remote profile here.
+use serde::Deserialize;
+use std::time::Duration;
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+#[derive(Deserialize)]
+struct Entry {
+    name: String,
+    digest: String,
+    size: u64,
+    remote_model: Option<String>,
+    remote_host: Option<String>,
+}
+#[derive(Deserialize)]
+struct Tags {
+    models: Vec<Entry>,
+}
+#[derive(Deserialize)]
+struct Score {
+    name: String,
+    digest: String,
+    hits: u32,
+    count: u32,
+    total_ms: f64,
+}
+
+fn budget() -> u64 {
+    let mut m = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GlobalMemoryStatusEx(&mut m) == 0 {
+            return 0;
+        }
+        let mut vram = 0;
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            for i in 0..16 {
+                let Ok(adapter) = factory.EnumAdapters1(i) else {
+                    break;
+                };
+                if let Ok(d) = adapter.GetDesc1() {
+                    vram = vram.max(d.DedicatedVideoMemory as u64);
+                }
+            }
+        }
+        let gib = 1 << 30;
+        if vram >= 3 * gib {
+            (vram * 3 / 5).min(m.ullAvailPhys * 2 / 3)
+        } else {
+            (m.ullAvailPhys / 3).min(3 * gib)
+        }
+    }
+}
+fn pick(models: &[Entry], scores: &[Score], limit: u64) -> Option<String> {
+    let local = models.iter().filter(|v| {
+        v.size <= limit
+            && v.size > 100_000_000
+            && v.remote_host.is_none()
+            && v.remote_model.is_none()
+            && !v.name.to_lowercase().contains("cloud")
+            && matches!(
+                v.name.split(':').next(),
+                Some(
+                    "qwen3.5"
+                        | "qwen3-vl"
+                        | "qwen3"
+                        | "gemma3"
+                        | "gemma4"
+                        | "llama3.2"
+                        | "phi4-mini"
+                )
+            )
+    });
+    let mut candidates = Vec::new();
+    for model in local {
+        let score = scores.iter().find(|r| {
+            r.name == model.name
+                && r.digest == model.digest
+                && r.count >= 6
+                && r.hits <= r.count
+                && r.total_ms > 0.0
+        });
+        if let Some(s) = score {
+            if (s.hits as f64 / s.count as f64) >= 0.66 {
+                candidates.push((s.hits as f64 / s.count as f64, -s.total_ms, model));
+            }
+        } else {
+            candidates.push((0.0, model.size as f64, model));
+        }
+    }
+    candidates
+        .into_iter()
+        .max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
+        .map(|(_, _, m)| m.name.clone())
+}
+pub async fn auto() -> Option<String> {
+    if std::env::var_os("OPENDIVE_OFFLINE").is_some() {
+        return None;
+    }
+    let tags = crate::model::client()
+        .ok()?
+        .get("http://127.0.0.1:11434/api/tags")
+        .timeout(Duration::from_millis(300))
+        .send()
+        .await
+        .ok()?
+        .json::<Tags>()
+        .await
+        .ok()?;
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let root = dir
+        .parent()
+        .and_then(|d| d.parent())
+        .filter(|p| {
+            p.join("Cargo.toml").is_file() && dir.parent().is_some_and(|p| p.ends_with("target"))
+        })
+        .unwrap_or(dir);
+    let scores: Vec<Score> = std::fs::read(root.join("model-profile.json"))
+        .ok()
+        .and_then(|s| serde_json::from_slice(&s).ok())
+        .unwrap_or_default();
+    pick(&tags.models, &scores, budget())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn measured_local_only() {
+        let mut models = ["qwen3.5:2b", "qwen3-vl:4b", "gemma4:cloud"].map(|name| Entry {
+            name: name.into(),
+            digest: name.into(),
+            size: 2_000_000_000,
+            remote_model: None,
+            remote_host: None,
+        });
+        models[1].size *= 2;
+        let mut scores = models.each_ref().map(|m| Score {
+            name: m.name.clone(),
+            digest: m.digest.clone(),
+            hits: 5,
+            count: 6,
+            total_ms: 90.,
+        });
+        scores[1].total_ms = 60.;
+        scores[2].hits = 6;
+        assert_eq!(
+            pick(&models, &scores, 5 << 30),
+            Some(models[1].name.clone())
+        );
+        scores[1].hits = 3;
+        assert_eq!(
+            pick(&models, &scores, 5 << 30),
+            Some(models[0].name.clone())
+        );
+        assert_eq!(pick(&models, &scores, 1 << 30), None);
+        models[0].remote_model = Some("remote".into());
+        assert_eq!(pick(&models, &scores, 5 << 30), None);
+        scores[1].digest = "old".into();
+        assert_eq!(
+            pick(&models, &scores, 5 << 30),
+            Some(models[1].name.clone())
+        );
+    }
+}

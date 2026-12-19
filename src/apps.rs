@@ -92,12 +92,76 @@ pub fn candidates(name: &str) -> Vec<Window> {
     });
     list
 }
+// Look up a single explicit app in Windows App Paths. Only start a direct
+// match inside Program Files, never shell commands, links or arguments.
+pub fn installed(name: &str) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::Registry::*;
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+    {
+        return None;
+    }
+    let key = crate::ui::wide(&format!(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}.exe"
+    ));
+    let mut buffer = [0u16; 1024];
+    let mut bytes = std::mem::size_of_val(&buffer) as u32;
+    if unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            std::ptr::null(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    } != 0
+    {
+        return None;
+    }
+    let path = String::from_utf16(&buffer[..buffer.iter().position(|v| *v == 0)?]).ok()?;
+    let path = std::path::Path::new(path.trim_matches('"'));
+    if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
+        || !path.is_absolute()
+    {
+        return None;
+    }
+    let file = path.canonicalize().ok()?;
+    if !file
+        .file_name()?
+        .to_str()?
+        .eq_ignore_ascii_case(&format!("{name}.exe"))
+        || !file.is_file()
+    {
+        return None;
+    }
+    if ["ProgramFiles", "ProgramFiles(x86)"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .filter_map(|dir| std::path::Path::new(&dir).canonicalize().ok())
+        .any(|root| file.starts_with(root))
+    {
+        Some(file)
+    } else {
+        None
+    }
+}
 fn launch(name: &str) -> Result<()> {
     let program = match name {
         "notepad" => "notepad.exe",
         "calculator" => "calc.exe",
         "mspaint" | "paint" => "mspaint.exe",
-        _ => bail!("Öffne {name} zuerst. Kein eindeutiges App-Fenster gefunden."),
+        _ => {
+            if let Some(exe) = installed(name) {
+                std::process::Command::new(exe).spawn()?;
+                return Ok(());
+            }
+            bail!("Öffne {name} zuerst. Kein eindeutiges App-Fenster gefunden.")
+        }
     };
     let mut dir = [0u16; 1024];
     let len = unsafe { GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) } as usize;
@@ -217,6 +281,19 @@ fn select(windows: &[Window], previous: Option<Window>, name: &str) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_paths_and_command_lines() {
+        for name in [
+            r"..\file",
+            "test.exe",
+            "cmd /c echo",
+            "foo:thing",
+            "x&y",
+            "",
+        ] {
+            assert!(installed(name).is_none());
+        }
+    }
     #[test]
     fn ambiguous_and_recycled_windows_stop() {
         let w = Window { hwnd: 10, pid: 100 };

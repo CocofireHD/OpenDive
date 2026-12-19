@@ -1,29 +1,19 @@
-# Testprotokoll · OpenDive 0.5.0 · Windows x64
+# How actions are chosen
 
-## Geprüft am 19.12.2026
+Typed and final spoken requests share a bounded task queue in automatic mode. A task may name an application, a site, an arithmetic expression, a visible control, a reading request or literal text. Only the user's words can name a destination. Text read from a window does not become an executable instruction.
 
-- Release-Build mit Cargo.lock, Formatprüfung, Clippy mit Warnungen als Fehler und 40 Rust-Tests. Der Layout-Test zeichnet Startleiste, Einstellungen, Live-Transkript und längere Antwort. Die Einstellung für Sprachausgabe wurde mit einer eigenen temporären Datei geprüft. Bei fehlender oder ungültiger Einstellung gilt „Nur Text“.
-- Die sieben Anbieterprofile wurden mit lokalen HTTP-Testservern geprüft. Die Fälle umfassen normale Antworten, fragmentierte Streams und die Übersetzung eines sprachlichen Ziels in einen Plan. Fehlerhafte Pläne und zusätzliche App-IDs wurden abgelehnt. Kein Live-Test mit einem kostenpflichtigen Anbieter.
-- Getestet wurden 15 synthetisch gesprochene deutsche Mehrschrittbeispiele mit einer Piper-Teststimme. Teilweise wurden Befehle und App-Namen falsch erkannt. Darunter waren „Dieter“ statt „Editor“ sowie unvollständige Fensterwechsel. Die Erkennung ist keine Sprecherprüfung. Bei kritischen Inhalten den manuellen Modus verwenden.
-- Ein separater Test speiste den Satz „Öffne den Editor und schreibe Hallo Welt und öffne den Rechner und klicke auf Einstellungen“ in den lokalen Decoder. Nach 13 Zwischenergebnissen entstand ein Plan mit vier Schritten. Zwei eigene Testprozesse wurden über Fenster und Prozess-ID erkannt. Der erste prüfte den Inhalt seines eigenen EDIT-Feldes, der zweite die UI-Automation-Suche und genau ein Klickereignis an seiner Schaltfläche. Keine Bestätigung. Der Test ordnet die App-Namen den beiden Prozess-IDs zu. Die Eingaben erfolgen in den Testprozessen über EM_REPLACESEL und BM_CLICK. Dieser Test prüft weder den echten Vordergrundwechsel noch SendInput in Editor oder Rechner.
-- Die lokale Windows-Sprachsynthese erzeugte WAV-Audio aus einem deutschen Testsatz. Auf dem Testsystem waren englische Stimmen verfügbar. Aussprache und Lautsprecherwiedergabe wurden nicht beurteilt.
-- Die Testumgebung verweigerte globale Hotkeys und den Vordergrundfokus eines separaten Fensters. Der Bildmodus war in derselben Umgebung nicht verfügbar. Die komplette interaktive Bedienung fremder Apps bleibt ungeprüft.
+## Selecting controls
 
-## Eigene Prüfung im entpackten Verzeichnis
+OpenDive tries an exact accessible name and can read a cached snapshot of enabled buttons, links, tabs, menus and list items. Ordinals use visible rows and horizontal position. A YouTube video requires a normal watch URL with an eleven-character video ID. Repeated links to the same video count once. The ranking is visual and may differ from a site's internal recommendation order.
 
-```powershell
-.\opendive.exe --smoke | Out-Null
-.\latency.exe mic
-.\latency.exe speaker
-.\latency.exe shortcuts
-.\latency.exe offline 30
-.\latency.exe reuse
-```
+For other requests Windows OCR supplies rendered text. Text mode limits the number and length of labels. A model can select a local ID. Image mode uses a capture of the selected window and normalized coordinates. A model may still be mistaken. Guidance requests are read-only even when a model proposes a click.
 
-Der Mikrofontest liest kurz vom Windows-Standardgerät. Der Stimmentest erzeugt die Audiodaten nur im Speicher. Für eigene Teststimmen erwartet der folgende Befehl eine Datei mit dem oben genannten Vier-Schritt-Auftrag als 16-kHz-Mono-PCM, signed 16 Bit little endian, ohne Header und mit etwa 1,6 Sekunden Stille am Ende. Die synthetische Teststimme ist nicht enthalten.
+## Execution
 
-```powershell
-.\latency.exe flow-fixture .\auftrag.pcm
-```
+Direct navigation needs an unambiguous supported role and name. The assistant rechecks the target before dispatch and rejects obscured or changed locations. Unverified clicks require a preview. Approve with F8 or a new spoken confirmation. Each confirmation applies to one proposal. Esc cancels the session.
 
-Für den manuellen Test auf einem normalen Windows-Desktop nur ein leeres Editorfenster und einen Rechner öffnen. Im Modus Automatik den obigen Auftrag sprechen. Nach dem Wechsel in den Rechner den angezeigten Fortschritt und den Editorinhalt prüfen. Je nach Windows-Version und Beschriftung der Rechner-Schaltfläche kann eine Freigabe erforderlich sein. Anschließend den Test mit mehreren passenden Fenstern und mit einer Mausbewegung wiederholen. Die verbleibenden Aktionen sollen ausbleiben.
+Automatic plans allow up to ten parsed steps, or six operations for an inferred plan. A model-driven continuation can run for up to six rounds. Short answers may be inserted into Notepad when explicitly requested. Unchanged observations, ambiguous windows and missing targets can stop a task. A reported click confirms input dispatch. The final outcome can depend on the target application.
+
+## Testing
+
+Exercise an empty Notepad document, Calculator in standard mode and a browser test page. Repeat with moved windows, duplicate labels, different display scaling, covered targets and a missing link. Check that guidance cannot click, that moving toward a highlight preserves it and that clicking dismisses it without swallowing the input.

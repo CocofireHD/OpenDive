@@ -43,7 +43,7 @@ impl Bounds {
             self.y + ((self.h - 1) * y as i32 + 500) / 1000,
         )
     }
-    fn contains(self, (x, y): (i32, i32)) -> bool {
+    pub(crate) fn contains(self, (x, y): (i32, i32)) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
 }

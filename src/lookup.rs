@@ -20,7 +20,7 @@ impl Drop for Apartment {
 }
 
 pub struct Lookup {
-    api: IUIAutomation2,
+    pub(crate) api: IUIAutomation2,
     _apartment: Apartment,
 }
 impl Lookup {

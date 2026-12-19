@@ -5,6 +5,7 @@ use std::time::Instant;
 pub struct Live {
     pub listener: Listener,
     pub ready: bool,
+    pub typed: bool,
     pub target: Option<Target>,
     pub template: Task,
     pub reviewed: Option<Instant>,
@@ -22,6 +23,8 @@ pub struct Plan {
     pub reading: bool,
     pub queue: std::collections::VecDeque<crate::flow::Step>,
     pub switch: Option<crate::apps::Switch>,
+    pub browser: Option<crate::web::Opening>,
+    pub calculation: Option<tokio::sync::oneshot::Receiver<anyhow::Result<String>>>,
     pub completed: usize,
     pub answer: Option<String>,
     pub after: Instant,
@@ -44,7 +47,12 @@ pub fn command(raw: &str) -> Command {
         // terminating the session to accidentally submitting a new task.
         "stopp" | "stop" | "shop" | "stopp bitte" | "beenden" | "mikrofon aus"
         | "sitzung beenden" => return Command::Stop,
-        "abbrechen" | "nein" | "verwerfen" | "vergiss es" => return Command::Cancel,
+        "markierung entfernen"
+        | "markierung weg"
+        | "abbrechen"
+        | "nein"
+        | "verwerfen"
+        | "vergiss es" => return Command::Cancel,
         "bestätigen" | "bestätige" | "ausführen" => return Command::Confirm,
         _ => {}
     }
