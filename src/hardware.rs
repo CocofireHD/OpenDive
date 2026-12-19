@@ -26,6 +26,18 @@ struct Score {
     total_ms: f64,
 }
 
+pub fn gpu_capable() -> bool {
+    budget() >= 3 * (1 << 30)
+        && unsafe {
+            CreateDXGIFactory1::<IDXGIFactory1>().is_ok_and(|f| {
+                (0..16).any(|i| {
+                    f.EnumAdapters1(i)
+                        .and_then(|a| a.GetDesc1())
+                        .is_ok_and(|d| d.DedicatedVideoMemory >= 6 * (1usize << 30))
+                })
+            })
+        }
+}
 fn budget() -> u64 {
     let mut m = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,

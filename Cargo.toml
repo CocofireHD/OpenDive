@@ -1,12 +1,12 @@
 [package]
 name = "opendive"
-version = "0.7.0"
+version = "0.8.0"
 license = "MIT"
 edition = "2024"
 description = "Window-scoped vision assistant for Windows"
 publish = false
 default-run = "opendive"
-include = ["LICENSE", "Start-Opendive.ps1", "Get-Speech.ps1", "Get-Transcribe.ps1", "Measure-Models.ps1", "src/**", "docs/**", "tests/**", "README.md", "Cargo.toml", "Cargo.lock"]
+include = ["LICENSE", "Start-Opendive.ps1", "Get-Speech.ps1", "Get-Transcribe.ps1", "Get-TranscribeFull.ps1", "Measure-Models.ps1", "src/**", "docs/**", "tests/**", "README.md", "Cargo.toml", "Cargo.lock"]
 
 [features]
 desktop-test = []
@@ -30,7 +30,7 @@ windows = { version = "0.62", features = [
 ] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi",
-  "Win32_System_Registry", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_Media_Audio", "Win32_Storage_Xps", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_UI_HiDpi",
+  "Win32_System_JobObjects", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_Media_Audio", "Win32_Storage_Xps", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"
 ] }
 

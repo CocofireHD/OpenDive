@@ -1,5 +1,4 @@
-//! Optional second pass over one utterance. The pinned Nano INT8 export
-//! provides its own log-mel frontend, decoder loop and BPE vocabulary.
+//! Local second pass over one utterance. Nano uses ONNX, full uses Q8 GGUF.
 use anyhow::{Context, Result, ensure};
 use ort::{session::Session, value::Tensor};
 use std::{path::PathBuf, sync::Mutex};
@@ -18,33 +17,87 @@ pub fn installed() -> bool {
             .all(|f| dir.join("cohere").join(f).is_file())
     })
 }
-pub fn enabled() -> bool {
-    installed()
-        && !preference()
-            .is_ok_and(|file| std::fs::read_to_string(file).is_ok_and(|v| v.trim() == "vosk"))
+pub use crate::full_asr::installed as full_installed;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicUsize, Ordering},
+};
+fn selection() -> &'static AtomicUsize {
+    static ACTIVE: OnceLock<AtomicUsize> = OnceLock::new();
+    ACTIVE.get_or_init(|| {
+        let pref = preference()
+            .ok()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        AtomicUsize::new(match pref.trim() {
+            "vosk" => 0,
+            "nano" if installed() => 1,
+            "cpu" if full_installed() => 3,
+            "gpu" if full_installed() => 2,
+            _ if full_installed() && crate::hardware::gpu_capable() => 2,
+            _ if full_installed() => 3,
+            _ => usize::from(installed()),
+        })
+    })
 }
-pub fn save(nano: bool) -> Result<()> {
-    let path = preference()?;
-    std::fs::create_dir_all(path.parent().context("Kein Profil")?)?;
-    std::fs::write(path, if nano { "nano" } else { "vosk" })?;
-    if !nano && let Ok(mut cache) = ENGINE.try_lock() {
+pub fn mode() -> usize {
+    selection().load(Ordering::Acquire)
+}
+pub fn enabled() -> bool {
+    mode() != 0
+}
+pub fn save(i: usize) -> Result<()> {
+    let value = ["vosk", "nano", "gpu", "cpu"]
+        .get(i)
+        .context("Unbekanntes Modell")?;
+    selection().store(i, Ordering::Release);
+    if let Ok(mut cache) = ENGINE.try_lock() {
         *cache = None;
     }
+    let path = preference()?;
+    std::fs::create_dir_all(path.parent().context("Kein Profil")?)?;
+    std::fs::write(path, value)?;
     Ok(())
 }
-
-struct Nano {
+struct Cohere {
     session: Session,
     vocab: Vec<String>,
     prompt: Vec<i64>,
 }
 // Reuse weights across microphone toggles. No audio or transcript is cached.
-static ENGINE: Mutex<Option<Nano>> = Mutex::new(None);
+enum Engine {
+    Nano(Box<Cohere>),
+    Full(crate::full_asr::Worker, usize),
+}
+static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 pub fn prepare() -> Result<()> {
     let mut slot = ENGINE
         .lock()
         .map_err(|_| anyhow::anyhow!("ASR nicht verfügbar"))?;
-    if slot.is_none() {
+    let mode = mode();
+    if slot.as_ref().is_none_or(|m| match m {
+        Engine::Nano(_) => mode != 1,
+        Engine::Full(_, i) => mode != *i,
+    }) {
+        *slot = None;
+        if mode == 0 {
+            return Ok(());
+        }
+        if mode >= 2 {
+            let backend = crate::full_asr::Worker::start(mode == 2);
+            let (worker, active) = match backend {
+                Err(_) if mode == 2 => {
+                    let cpu = crate::full_asr::Worker::start(false)?;
+                    let _ = selection().compare_exchange(2, 3, Ordering::AcqRel, Ordering::Acquire);
+                    (cpu, 3)
+                }
+                other => (other?, mode),
+            };
+            if active == self::mode() {
+                *slot = Some(Engine::Full(worker, active));
+            }
+            return Ok(());
+        }
         let dir = crate::speech::assets()?.join("cohere");
         ort::init_from(dir.join("onnxruntime.dll"))
             .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -58,7 +111,7 @@ pub fn prepare() -> Result<()> {
         let tokenizer = session
             .metadata()?
             .custom("tokenizer")
-            .context("Nano-Tokenizer fehlt")?;
+            .context("Cohere-Tokenizer fehlt")?;
         let json: serde_json::Value = serde_json::from_str(&tokenizer)?;
         let map = json["model"]["vocab"]
             .as_object()
@@ -87,11 +140,11 @@ pub fn prepare() -> Result<()> {
                 .context("Sprach-Token fehlt")
         })
         .collect::<Result<Vec<_>>>()?;
-        *slot = Some(Nano {
+        *slot = Some(Engine::Nano(Box::new(Cohere {
             session,
             vocab,
             prompt,
-        });
+        })));
     }
     Ok(())
 }
@@ -104,11 +157,21 @@ pub fn recognize(samples: &[i16]) -> Result<String> {
     let mut slot = ENGINE
         .lock()
         .map_err(|_| anyhow::anyhow!("ASR nicht verfügbar"))?;
-    let Nano {
+    let nano = match slot.as_mut().context("Sprachmodell nicht bereit")? {
+        Engine::Full(worker, _) => {
+            let result = worker.recognize(samples);
+            if result.is_err() {
+                *slot = None;
+            }
+            return result;
+        }
+        Engine::Nano(n) => n.as_mut(),
+    };
+    let Cohere {
         session,
         vocab,
         prompt,
-    } = slot.as_mut().context("Sprachmodell nicht bereit")?;
+    } = nano;
     let data: Vec<_> = samples.iter().map(|s| f32::from(*s) / 32768.).collect();
     let audio = Tensor::from_array(([1usize, data.len()], data))?;
     let prefix = Tensor::from_array(([1usize, prompt.len()], prompt.clone()))?;

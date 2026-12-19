@@ -282,7 +282,13 @@ fn text_mode_never_includes_images_or_coordinates() {
             text: "untrusted label".into(),
             center: (11111, 22222),
         }];
-        let body = m.text_body("my task", &[], &rows).to_string();
+        let body = m
+            .text_body(
+                "my task",
+                &[],
+                &crate::prefill::rows("my task", &rows, false),
+            )
+            .to_string();
         for bad in ["image", "11111", "22222", "private-key", "base64"] {
             assert!(!body.contains(bad), "{provider:?}: {bad}");
         }

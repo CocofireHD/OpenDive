@@ -962,6 +962,7 @@ async fn external(n: usize) -> Result<()> {
         let seed = 10000 + i * 71;
         panel.clear();
         let task = Task {
+            history: vec![],
             instruction: REQUESTS[j].to_string(),
             voice: false,
             text_only: true,
@@ -1174,7 +1175,7 @@ fn replay(files: &[String]) -> Result<()> {
             }
         }
         println!(
-            "{name}: {partials} partials, {:.0} ms CPU / {} ms PCM, {}",
+            "{name}: {partials} partials, {:.0} ms processing / {} ms PCM, {}",
             start.elapsed().as_secs_f32() * 1000.,
             samples.len() / 16,
             final_text.join(" | ")

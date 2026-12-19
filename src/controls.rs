@@ -81,6 +81,13 @@ impl Control {
             center: self.center,
         }
     }
+    pub fn still_matches(&self, other: &Self) -> bool {
+        if self.video.is_some() {
+            self.center == other.center && self.video == other.video && self.role == other.role
+        } else {
+            self == other
+        }
+    }
     pub fn video(&self) -> bool {
         self.video.is_some()
     }
@@ -154,6 +161,19 @@ fn scan(t: Target, videos: bool) -> Result<Vec<Control>> {
         if videos {
             cache.AddProperty(UIA_LegacyIAccessibleValuePropertyId)?;
         }
+        // A watch URL in the tab strip, toolbar or bookmark bar is not a result.
+        let root = if videos {
+            let docs = root.FindAll(
+                TreeScope_Descendants,
+                &api.CreateAndCondition(&condition(UIA_DocumentControlTypeId)?, &visible)?,
+            )?;
+            if docs.Length()? == 0 {
+                return Ok(vec![]);
+            }
+            docs.GetElement(0)?
+        } else {
+            root
+        };
         let found = root.FindAllBuildCache(
             TreeScope_Descendants,
             &api.CreateAndCondition(&filter, &visible)?,
@@ -250,6 +270,35 @@ mod tests {
         }
         assert!(select(&list, selector("dritten Link").unwrap()).is_none());
         assert_eq!(selector("Wo ist die Hilfe?"), None);
+    }
+    #[test]
+    fn moving_targets_and_tab_titles_are_not_videos() {
+        let mut tab = Control {
+            name: "Erstes Video".into(),
+            role: "tab",
+            center: (5, 5),
+            video: None,
+        };
+        let video = Control {
+            name: "Erstes Video".into(),
+            role: "link",
+            center: (200, 90),
+            video: Some("abcdefghijk".into()),
+        };
+        let list = [tab.clone(), video.clone()];
+        assert_eq!(
+            select(&list, selector("erstes video").unwrap()),
+            Some(&video)
+        );
+        assert!(!video.still_matches(&tab));
+        tab = video.clone();
+        tab.name.push_str(" · 321 views");
+        assert!(video.still_matches(&tab));
+        tab.center.0 += 15;
+        assert!(!video.still_matches(&tab));
+        tab.center = video.center;
+        tab.video = Some("11111111111".into());
+        assert!(!video.still_matches(&tab));
     }
     #[test]
     fn video_links() {

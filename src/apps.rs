@@ -54,6 +54,20 @@ pub fn candidates(name: &str) -> Vec<Window> {
             {
                 return 1;
             }
+            // Suspended UWP hosts and windows on other desktops can be
+            // WS_VISIBLE while actually cloaked by the compositor.
+            use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(
+                h,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked as *mut u32).cast(),
+                4,
+            ) >= 0
+                && cloaked != 0
+            {
+                return 1;
+            }
             let mut pid = 0;
             GetWindowThreadProcessId(h, &mut pid);
             if pid != std::process::id() && pid != 0 {
@@ -178,6 +192,8 @@ pub struct Switch {
     next: Instant,
     until: Instant,
     requested: Option<Window>,
+    preferred: Option<Window>,
+    before_launch: Vec<Window>,
     launched: bool,
     stable: Option<Target>,
     attempts: u8,
@@ -191,12 +207,18 @@ impl Switch {
             next: Instant::now(),
             until: Instant::now() + Duration::from_secs(8),
             requested: None,
+            preferred: None,
+            before_launch: Vec::new(),
             launched: false,
             stable: None,
             attempts: 0,
             restoring: false,
             needs_focus: false,
         }
+    }
+    pub fn prefer(mut self, w: Option<Window>) -> Self {
+        self.preferred = w;
+        self
     }
     pub fn poll(&mut self, old: Option<Target>) -> Result<Option<Target>> {
         let now = Instant::now();
@@ -209,9 +231,41 @@ impl Switch {
             return Ok(None);
         }
         self.next = now + Duration::from_millis(100);
-        let windows = candidates(&self.name);
-        let selected = select(&windows, self.requested, &self.name)?;
+        let mut windows = candidates(&self.name);
+        windows.retain(|w| !self.before_launch.contains(w));
         let current = Target::foreground().ok();
+        // An explicitly active instance is unambiguous even if other windows exist.
+        let active = windows
+            .iter()
+            .find(|w| current.is_some_and(|t| t.hwnd == w.hwnd && t.pid == w.pid));
+        let candidates = if self.requested.is_none()
+            && let Some(w) = active.or_else(|| windows.iter().find(|w| Some(**w) == self.preferred))
+        {
+            std::slice::from_ref(w)
+        } else {
+            &windows
+        };
+        if candidates.len() > 1 && self.requested.is_none() {
+            if self.name == "calculator" && !self.launched {
+                // A fresh Calculator avoids clearing someone else's work.
+                if let Some(source) = old {
+                    source.check()?;
+                }
+                launch(&self.name)?;
+                self.before_launch = windows;
+                self.launched = true;
+            } else {
+                self.needs_focus = true;
+            }
+            return Ok(None);
+        }
+        let selected = if let Some(prev) = self.requested
+            && windows.contains(&prev)
+        {
+            Some(prev)
+        } else {
+            select(candidates, self.requested, &self.name)?
+        };
         if let Some(w) = selected {
             if let Some(t) = current
                 && t.hwnd == w.hwnd

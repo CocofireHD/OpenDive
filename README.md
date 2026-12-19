@@ -1,6 +1,6 @@
 # OpenDive
 
-A voice and text assistant for Windows 11 x64. Press **Ctrl + Alt + M** while working in an app, say what you want in German, and watch the result on screen. Use **Ctrl + Alt + D** to type instead. OpenDive is an independent open-source project. It does not use a ChatGPT subscription, Codex session or private OpenAI APIs.
+A voice and text assistant for Windows 11 x64. Press **F9** once while working in an app, say what you want in German, and watch the result on screen. Use **Ctrl + Alt + D** to type instead. OpenDive is an independent open-source project. It does not use a ChatGPT subscription, Codex session or private OpenAI APIs.
 
 ## Get started
 
@@ -9,15 +9,24 @@ Install Rust stable with the MSVC toolchain and Visual Studio Build Tools with *
 ```powershell
 cargo build --release --locked
 .\Get-Speech.ps1
-.\Get-Transcribe.ps1
+.\Get-TranscribeFull.ps1
 .\target\release\opendive.exe
 ```
 
-You can skip both downloads for typed input. The first script installs Vosk and a German model for live partial transcripts. The second adds [Cohere Transcribe 2 Nano INT8](https://huggingface.co/gn64/cohere-transcribe-2-nano-onnx-int8) and ONNX Runtime for a local second pass. Both scripts verify pinned downloads with SHA-256. The speech assets live in the speech directory beside the portable executable or at the root of a source checkout. Keep them together.
+You can skip both downloads for typed input. The first script installs Vosk and a German model for live partial transcripts. The second adds [Cohere Transcribe 2 (2B)](https://huggingface.co/ggml-org/cohere-transcribe-2.0-GGUF) for final recognition, with a pinned Windows llama.cpp runtime. Allow about 2.4 GB of disk space. For smaller machines, use `Get-Transcribe.ps1` for Nano instead. Both packs can coexist. Both scripts verify pinned downloads with SHA-256. The speech assets live in the speech directory beside the portable executable or at the root of a source checkout. Keep them together.
 
-The interface and voice commands currently target German. The assistant can also locate English labels. The gear opens settings. Text replies are the default. Spoken replies are optional. Press **Esc** during a task to stop. If Windows has reserved a shortcut, check the actual binding in settings. OpenDive tries adding Shift.
+The interface and voice commands currently target German. The assistant can also locate English labels. The gear opens settings. Text replies are the default. Spoken replies are optional. Press **Esc** during a task to stop. F9 toggles the microphone globally while the app runs. Ctrl + Alt + M remains available, with Shift added if that combination is taken. Settings show the registered shortcuts. Wait for “Hört zu” before speaking. Initial GPU setup can take tens of seconds, particularly while another model is running.
 
-## Try it
+## Try a conversation
+
+Leave the microphone on between sentences. These examples use separate turns.
+
+1. Say “Öffne YouTube”. Once it opens, say “Öffne das erste Video”. The assistant looks for visible watch links inside the page. A browser tab, bookmark or generic OCR match cannot qualify as a video.
+2. Say “Such dort nach Katzenvideos”, then “Zeig mir das dritte”. The assistant points to the third visible matching video. A click dismisses the marker.
+3. Say “Öffne den Rechner und berechne 27 mal 4”, “Teile das Ergebnis durch sechs”, “Multipliziere das mit fünf” and “Und jetzt plus drei”. Expect 108, 18, 90 and 93 in Windows Calculator.
+4. Say “Erkläre mir den Stromkreislauf”, then “Öffne den Schalter”. Say “Zeichnung weg” to dismiss the overlay. Try “Zeig mir als Diagramm, wie eine Anfrage vom Browser über den Server zur Datenbank geht” with a chat model.
+
+## Other commands
 
 | Say or type | Expected behavior |
 | --- | --- |
@@ -44,6 +53,12 @@ ollama pull qwen3.5:4b
 Restart OpenDive after benchmarking. The script compares up to five installed candidates on 12 synthetic German control-selection requests. It excludes warm-up and records hits, average server duration, prefill and generation time. It does not capture your screen. The local profile is tied to model digests. The profile measures a small task sample. Actual performance depends on screen complexity, model load time, context length, drivers and free memory.
 
 At startup OpenDive checks the local Ollama catalog on port 11434. It uses dedicated video memory and available RAM to filter known model families. Among measured candidates, it prefers higher accuracy and then lower latency. With no suitable measurements it may suggest an unmeasured model by size. With no suitable model it starts in Windows-only mode. Set **OPENDIVE_OFFLINE=1** to skip discovery. This setting does not block explicit website requests or manually selected providers. No weights are pulled on startup.
+
+## Speech and context
+
+The gear lets you select Vosk, Nano, or the full model on GPU or CPU. When the full pack is installed and no preference is saved, OpenDive tries Vulkan on machines with at least 6 GiB dedicated graphics memory and adequate RAM. A failed GPU startup falls back to CPU. The full model uses a private, authenticated loopback worker with no web UI, started and stopped with the app. No microphone audio is recorded during warm-up. Vosk previews can change. Only final commands can start tasks.
+
+Within a session, OpenDive keeps references to selected apps, the last verified small nonnegative integer and the active supported site. Local Ollama can use up to 12 recent question/answer pairs in the same window for follow-ups. Switching windows drops this text history. Context expires after 10 minutes of inactivity. Stopping a voice session clears its context. No conversation log is written to disk by OpenDive.
 
 ## Providers and privacy
 

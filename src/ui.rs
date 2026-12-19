@@ -1,5 +1,7 @@
 //! Native Win32 UI. Messages about work are posted to the outer loop, so
 //! synchronous notifications from child controls never re-enter session state.
+#[path = "sketch.rs"]
+mod sketch;
 use crate::hotkeys::Binding;
 use crate::model::PROVIDERS;
 use anyhow::{Result, ensure};
@@ -205,7 +207,9 @@ fn draw_panel(h: HWND, dc: HDC) {
         label(
             dc,
             rect(174, 11, 220, 29),
-            if state & 16384 != 0 {
+            if state & 65536 != 0 {
+                "Mikrofon    F9"
+            } else if state & 16384 != 0 {
                 "Mikrofon   Strg + Alt + ⇧ + M"
             } else {
                 "Mikrofon   Strg + Alt + M"
@@ -509,6 +513,11 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: usize, lp: isize) ->
 unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         match msg {
+            WM_TIMER if wp == 71 => {
+                KillTimer(h, 71);
+                ShowWindow(h, SW_HIDE);
+                0
+            }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
             WM_NCHITTEST if GetWindowLongPtrW(h, GWLP_USERDATA) != 0 => HTCLIENT as isize,
             WM_NCHITTEST => HTTRANSPARENT as isize,
@@ -550,7 +559,17 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: usize, lp: isize) 
                 let mut r = RECT::default();
                 GetClientRect(h, &mut r);
                 fill(dc, r, 0, 0);
-                if r.right == px(LIVE_W) {
+                if r.right == px(512)
+                    && let Ok(mut drawing) =
+                        serde_json::from_str::<crate::diagram::Diagram>(&text(h))
+                {
+                    drawing.circuit = match GetPropW(h, w!("Circuit")) as usize {
+                        1 => Some(false),
+                        2 => Some(true),
+                        _ => None,
+                    };
+                    sketch::paint(dc, r, &drawing);
+                } else if r.right == px(LIVE_W) {
                     let s = text(h);
                     let (head, body) = s.split_once('\n').unwrap_or((&s, ""));
                     let level = (GetPropW(h, w!("Level")) as usize).saturating_sub(1) as u8;
@@ -654,6 +673,7 @@ pub struct Panel {
     pub main: HWND,
     bar: HWND,
     picker: HWND,
+    drawing: HWND,
     ring: HWND,
     edit_font: HFONT,
     small_font: HFONT,
@@ -665,6 +685,7 @@ pub struct Panel {
     pub text_only: bool,
     pub expanded: bool,
     pub shortcut: Binding,
+    pub one_key: bool,
     pub mic_shortcut: Binding,
     pub quick: Option<crate::target::Target>,
     pub embed: bool,
@@ -828,8 +849,9 @@ impl Panel {
             };
             let bar = overlay(WS_EX_TRANSPARENT);
             let ring = overlay(WS_EX_TRANSPARENT);
+            let drawing = overlay(WS_EX_TRANSPARENT);
             let picker = overlay(0);
-            for hwnd in [bar, ring, picker] {
+            for hwnd in [bar, ring, picker, drawing] {
                 ensure!(
                     !hwnd.is_null() && SetLayeredWindowAttributes(hwnd, 0, 255, LWA_COLORKEY) != 0,
                     "Cannot create overlay"
@@ -841,6 +863,7 @@ impl Panel {
                 bar,
                 picker,
                 ring,
+                drawing,
                 edit_font,
                 small_font,
                 choice: 0,
@@ -851,6 +874,7 @@ impl Panel {
                 text_only: true,
                 expanded: false,
                 shortcut: Binding::Denied,
+                one_key: false,
                 mic_shortcut: Binding::Denied,
                 quick: None,
                 embed: false,
@@ -1015,17 +1039,26 @@ impl Panel {
             ASR => {
                 if let Some(i) = self.menu(
                     ASR,
-                    &["Vosk · Live", "Cohere Transcribe 2 Nano · lokal"],
-                    usize::from(self.nano),
+                    &[
+                        "Vosk · Live",
+                        "Cohere Transcribe 2 Nano",
+                        "Cohere 2B · GPU (Vulkan)",
+                        "Cohere 2B · CPU",
+                    ],
+                    crate::transcribe::mode(),
                 ) {
-                    if i == 1 && !crate::transcribe::installed() {
-                        self.status(
-                            "Sprachpaket fehlt. Starte Get-Transcribe.ps1 im OpenDive-Ordner.",
-                        );
+                    if (i == 1 && !crate::transcribe::installed())
+                        || (i >= 2 && !crate::transcribe::full_installed())
+                    {
+                        self.status(if i >= 2 {
+                            "Bitte Get-TranscribeFull.ps1 im OpenDive-Ordner starten."
+                        } else {
+                            "Bitte Get-Transcribe.ps1 im OpenDive-Ordner starten."
+                        });
                         return;
                     }
-                    self.nano = i == 1;
-                    if crate::transcribe::save(self.nano).is_err() {
+                    self.nano = i != 0;
+                    if crate::transcribe::save(i).is_err() {
                         self.refresh();
                         self.status("Spracherkennung nur für diese Sitzung geändert.");
                         return;
@@ -1129,6 +1162,7 @@ impl Panel {
                 + 512 * usize::from(self.expanded)
                 + 1024 * usize::from(self.quick.is_some())
                 + 4096 * usize::from(self.shortcut.available())
+                + 65536 * usize::from(self.one_key)
                 + 8192 * usize::from(self.mic_shortcut.available())
                 + 16384 * usize::from(self.mic_shortcut == Binding::Alternate)
                 + 32768 * usize::from(self.shortcut == Binding::Alternate);
@@ -1158,7 +1192,11 @@ impl Panel {
             );
             set(
                 ASR,
-                if self.nano {
+                if crate::transcribe::mode() == 3 {
+                    "Cohere 2B · CPU"
+                } else if crate::transcribe::mode() == 2 {
+                    "Cohere 2B · GPU"
+                } else if self.nano {
                     "Cohere Transcribe 2 Nano"
                 } else {
                     "Spracherkennung   ·   Vosk"
@@ -1241,7 +1279,11 @@ impl Panel {
                 KEY_HINT,
                 &format!(
                     "Mikrofon  {}     ·     Leiste  {}",
-                    self.mic_shortcut.caption('M'),
+                    if self.one_key {
+                        format!("F9  /  {}", self.mic_shortcut.caption('M'))
+                    } else {
+                        self.mic_shortcut.caption('M')
+                    },
                     self.shortcut.caption('D')
                 ),
             );
@@ -1319,7 +1361,49 @@ impl Panel {
             ShowWindow(self.main, SW_SHOWNOACTIVATE);
         }
     }
+    pub fn hide_drawing(&self) {
+        unsafe {
+            KillTimer(self.drawing, 71);
+            ShowWindow(self.drawing, SW_HIDE);
+        }
+    }
+    pub fn draw(&self, d: &crate::diagram::Diagram) {
+        unsafe {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(
+                MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY),
+                &mut info,
+            );
+            let work = info.rcWork;
+            let x = (work.left + work.right - px(512)) / 2;
+            let y = (work.top + work.bottom - px(328)) / 2;
+            SetWindowTextW(
+                self.drawing,
+                wide(&serde_json::to_string(d).unwrap_or_default()).as_ptr(),
+            );
+            RemovePropW(self.drawing, w!("Circuit"));
+            if let Some(on) = d.circuit {
+                SetPropW(self.drawing, w!("Circuit"), (1 + usize::from(on)) as _);
+            }
+            SetWindowPos(
+                self.drawing,
+                HWND_TOPMOST,
+                x,
+                y,
+                px(512),
+                px(328),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            InvalidateRect(self.drawing, null(), 0);
+            UpdateWindow(self.drawing);
+            SetTimer(self.drawing, 71, 60000, None);
+        }
+    }
     pub fn clear(&self) {
+        self.hide_drawing();
         unsafe {
             ShowWindow(self.picker, SW_HIDE);
             ShowWindow(self.ring, SW_HIDE);
@@ -1488,6 +1572,7 @@ impl Panel {
 impl Drop for Panel {
     fn drop(&mut self) {
         unsafe {
+            DestroyWindow(self.drawing);
             DestroyWindow(self.ring);
             DestroyWindow(self.picker);
             DestroyWindow(self.bar);
@@ -1507,6 +1592,8 @@ fn panel_profiles_and_layout() -> Result<()> {
     panel.mic_shortcut = Binding::Alternate;
     panel.refresh();
     for (profile, filename) in [
+        (0, "circuit"),
+        (0, "cycle"),
         (0, "offline"),
         (PROVIDERS.len(), "custom"),
         (1, "ollama"),
@@ -1551,7 +1638,21 @@ fn panel_profiles_and_layout() -> Result<()> {
             if std::env::var_os("OPENDIVE_LAYOUT_TEST").is_none() {
                 continue;
             }
-            let render = if filename == "answer" {
+            let render = if matches!(filename, "circuit" | "cycle") {
+                panel.draw(
+                    &crate::diagram::Diagram::local(
+                        if filename == "circuit" {
+                            "stromkreis"
+                        } else {
+                            "wasserkreislauf"
+                        },
+                        None,
+                    )
+                    .unwrap(),
+                );
+                GetClientRect(panel.drawing, &mut r);
+                panel.drawing
+            } else if filename == "answer" {
                 panel.live("Fertig  ·  3 Schritte","Die Zusammenfassung steht im Editor. Die Besprechung beginnt morgen um 9 Uhr. Bitte bring die neue Übersicht für das Team mit.",None);
                 GetClientRect(panel.picker, &mut r);
                 panel.picker

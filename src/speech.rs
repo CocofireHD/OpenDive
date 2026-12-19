@@ -17,6 +17,13 @@ type Release = unsafe extern "C" fn(Handle);
 type Read = unsafe extern "C" fn(Handle) -> *const c_char;
 type Accept = unsafe extern "C" fn(Handle, *const i16, i32) -> i32;
 
+struct Utterance {
+    pcm: Vec<i16>,
+    words: String,
+    started: Instant,
+    ended: Instant,
+    epoch: u64,
+}
 pub struct Decoder {
     recognizer: Handle,
     model: Handle,
@@ -29,7 +36,10 @@ pub struct Decoder {
     _dll: Library,
     last: String,
     started: Option<Instant>,
+    idle_samples: usize,
     audio: Option<Vec<i16>>,
+    pending: Option<mpsc::SyncSender<Utterance>>,
+    epoch: u64,
 }
 
 #[derive(Debug)]
@@ -118,12 +128,17 @@ impl Decoder {
                 result,
                 last: String::new(),
                 started: None,
+                idle_samples: 0,
                 audio: nano.then(Vec::new),
+                pending: None,
+                epoch: 0,
             })
         }
     }
     pub fn reset(&mut self) {
         unsafe { (self.reset)(self.recognizer) };
+        self.epoch += 1;
+        self.idle_samples = 0;
         self.started = None;
         self.last.clear();
         if let Some(buf) = &mut self.audio {
@@ -136,12 +151,25 @@ impl Decoder {
             "Ungültiger Audioblock"
         );
         let loud = pcm.iter().any(|v| v.unsigned_abs() > 720);
+        // Vosk can emit its silence timeout a few frames INTO the next
+        // command. Restart an idle recognizer before that timer can split
+        // speech, retaining the PCM pre-roll for the full model.
+        if loud || !self.last.is_empty() {
+            self.idle_samples = 0;
+        } else {
+            self.idle_samples += pcm.len();
+            if self.idle_samples >= 32000 {
+                unsafe { (self.reset)(self.recognizer) };
+                self.started = None;
+                self.idle_samples = 0;
+            }
+        }
         if let Some(buf) = &mut self.audio {
             // Keep a short pre-roll without transcribing minutes of silence.
-            if self.last.is_empty() && buf.len() > 32000 {
+            if self.last.is_empty() && buf.len() > 64000 {
                 // Noise may cross the level threshold without becoming speech.
-                // Keep up to two seconds while waiting for the first partial.
-                buf.drain(..buf.len() - 32000);
+                // Keep up to four seconds while waiting for the first partial.
+                buf.drain(..buf.len() - 64000);
             }
             if self.started.is_none() && !loud && buf.len() > 6400 {
                 buf.drain(..buf.len() - 6400);
@@ -168,11 +196,58 @@ impl Decoder {
             .unwrap_or("")
             .trim();
         if done {
+            self.idle_samples = 0;
+            // Do not finalize a fragment while speech is still arriving
+            // when the streaming pass has not identified a word.
+            if text.is_empty()
+                && self.audio.as_ref().is_some_and(|buf| {
+                    buf.iter()
+                        .rev()
+                        .take(2560)
+                        .filter(|v| v.unsigned_abs() > 720)
+                        .count()
+                        >= 96
+                })
+            {
+                return Ok(None);
+            }
             let speech = !self.last.is_empty() || !text.is_empty();
             self.last.clear();
             let start = self.started.take().unwrap_or(captured);
             let final_text = if let Some(buf) = &mut self.audio {
-                let recognized = if speech && buf.len() >= 320 {
+                // A short proper name may have no Vosk hypothesis at the endpoint.
+                // Require sustained voice energy, not a single microphone pop.
+                let voiced = buf
+                    .chunks(320)
+                    .filter(|chunk| chunk.iter().filter(|x| x.unsigned_abs() > 720).count() >= 24)
+                    .take(9)
+                    .count()
+                    >= 9;
+                let recognized = if (speech || voiced) && buf.len() >= 320 {
+                    if let Some(queue) = &self.pending {
+                        if matches!(
+                            crate::live::command(text),
+                            crate::live::Command::Stop | crate::live::Command::Cancel
+                        ) {
+                            self.epoch += 1;
+                            buf.clear();
+                            return Ok(Some(Speech::Final(text.to_owned(), start)));
+                        }
+                        queue
+                            .try_send(Utterance {
+                                pcm: std::mem::take(buf),
+                                words: text.to_owned(),
+                                started: start,
+                                ended: captured,
+                                epoch: self.epoch,
+                            })
+                            .map_err(|_| {
+                                anyhow::anyhow!(
+                                    "Spracherkennung kommt nicht hinterher. Bitte erneut starten."
+                                )
+                            })?;
+                        return Ok(None);
+                    }
                     crate::transcribe::recognize(buf)?
                 } else {
                     String::new()
@@ -450,6 +525,28 @@ fn listen(
     if stop.try_recv().is_ok() {
         return Ok(());
     }
+    // WinMM only has 960 ms of hardware buffers. Never block its polling
+    // loop on a GPU kernel or a long final transcript. One worker preserves
+    // turn order. Reset, cancellation and playback invalidate pending audio.
+    let (results, ready) = mpsc::channel();
+    if nano {
+        let (submit, queue) = mpsc::sync_channel::<Utterance>(2);
+        decoder.pending = Some(submit);
+        std::thread::Builder::new()
+            .name("opendive-final-asr".into())
+            .spawn(move || {
+                for u in queue {
+                    let decoded = crate::transcribe::recognize(&u.pcm)
+                        .map(|s| resolve_transcript(&u.words, &s));
+                    if results
+                        .send((u.epoch, u.started, u.ended, decoded))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+    }
     let mut mic = Mic::open()?;
     tx.send(Speech::Ready)?;
     let start = Instant::now();
@@ -474,6 +571,19 @@ fn listen(
             captured = last - Duration::from_millis(40);
             tx.send(Speech::Resumed(result.is_ok()))?;
             continue;
+        }
+        while let Ok((epoch, started, ended, result)) = ready.try_recv() {
+            if decoder.epoch != epoch {
+                continue;
+            }
+            ensure!(
+                ended.elapsed() < Duration::from_secs(12),
+                "Transkription zu spät. Bitte wiederholen."
+            );
+            let text = result?;
+            if !text.is_empty() {
+                tx.send(Speech::Final(text, started))?;
+            }
         }
         let Some(block) = mic.read()? else {
             ensure!(

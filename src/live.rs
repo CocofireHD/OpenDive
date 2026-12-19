@@ -13,6 +13,7 @@ pub struct Live {
     pub prior: Option<String>,
     pub cache: Option<crate::session::Warm>,
 
+    pub pending: std::collections::VecDeque<(String, Instant)>,
     pub requests: usize,
     pub flow: Option<Plan>,
     pub speaking: Option<String>,
@@ -65,7 +66,12 @@ pub fn command(raw: &str) -> Command {
         // terminating the session to accidentally submitting a new task.
         "stopp" | "stop" | "shop" | "stopp bitte" | "beenden" | "mikrofon aus"
         | "sitzung beenden" => return Command::Stop,
-        "markierung entfernen"
+        "zeichnung entfernen"
+        | "diagramm schließen"
+        | "skizze weg"
+        | "zeichnung weg"
+        | "ausblenden"
+        | "markierung entfernen"
         | "markierung weg"
         | "abbrechen"
         | "nein"
@@ -101,6 +107,9 @@ pub fn command(raw: &str) -> Command {
         ("klick auf ", "Klicke auf "),
         ("klicke ", "Klicke auf "),
         ("öffne ", "Klicke auf "),
+        ("öffnet ", "Klicke auf "),
+        ("öffnen ", "Klicke auf "),
+        ("open ", "Klicke auf "),
         ("zeige mir ", "Zeige mir "),
         ("zeig mir ", "Zeige mir "),
         ("zeige ", "Zeige mir "),

@@ -21,6 +21,7 @@ pub const LIMIT: usize = 6;
 
 #[derive(Clone)]
 pub struct Task {
+    pub history: Vec<Action>,
     pub instruction: String,
     pub model: Option<Model>,
     pub local_name: Option<String>,
@@ -362,7 +363,7 @@ async fn shortcut(
             && task.text_only
             && let Some(model) = &task.model
         {
-            labels.truncate(64);
+            labels.truncate(500);
             for l in &mut labels {
                 l.text = l.text.chars().take(64).collect();
             }
@@ -422,7 +423,7 @@ async fn run(
     }
     let mut start = Instant::now();
     let mut local_result = shortcut(target, &task, &http, &mut cache).await?;
-    let mut history = Vec::new();
+    let mut history = task.history.clone();
     let mut previous: Option<Proof> = None;
     let mut feed = None;
     let mut requests = 0;
@@ -449,20 +450,25 @@ async fn run(
             if task.text_only {
                 // Read the interactive tree and the rendered text in parallel.
                 // IDs in the compact prompt map back to immutable local evidence.
-                let (obs, tree) = tokio::join!(
-                    current(target, &mut cache),
-                    crate::controls::snapshot(target, false)
-                );
-                let obs = obs?;
-                let mut tree = tree.unwrap_or_default();
-                if task.local_name.is_some()
+                let searched = task.local_name.is_some()
                     || matches!(
                         crate::intent::parse(&task.instruction),
-                        crate::intent::Intent::Label { guide: true, .. }
-                    )
-                {
-                    tree.clear(); // already searched accessible controls in shortcut
-                }
+                        crate::intent::Intent::Label {
+                            guide: true,
+                            explicit: true,
+                            ..
+                        }
+                    );
+                let (obs, mut tree) = tokio::join!(current(target, &mut cache), async {
+                    if searched {
+                        Vec::new()
+                    } else {
+                        crate::controls::snapshot(target, false)
+                            .await
+                            .unwrap_or_default()
+                    }
+                });
+                let obs = obs?;
                 tree.truncate(40);
                 let mut rows: Vec<_> = tree.iter().map(|c| c.label()).collect();
                 for label in &obs.labels {
@@ -674,7 +680,10 @@ async fn run(
         match &proposal.proof {
             Proof::Control(c) => {
                 let fresh = crate::controls::snapshot(target, c.video()).await?;
-                ensure!(fresh.contains(c), "Ziel hat sich verschoben.");
+                ensure!(
+                    fresh.iter().any(|v| c.still_matches(v)),
+                    "Ziel hat sich verschoben."
+                );
             }
             Proof::Name(_) if automatic => {}
             Proof::Name(name) => ensure!(

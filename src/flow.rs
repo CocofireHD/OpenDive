@@ -62,6 +62,12 @@ pub fn app_name(name: &str) -> String {
 fn app_target(s: &str) -> Option<String> {
     let s = s.trim_start_matches("bitte ");
     for prefix in [
+        "fokussiere ",
+        "fokussier ",
+        "fokussiert ",
+        "focus ",
+        "aktiviere ",
+        "hole ",
         "wechselt zu ",
         "wechselt ",
         "wechsle zu ",
@@ -82,6 +88,8 @@ fn app_target(s: &str) -> Option<String> {
         if let Some(t) = s.strip_prefix(prefix) {
             let t = if prefix == "mach " {
                 t.strip_suffix(" auf")?
+            } else if prefix == "hole " {
+                t.strip_suffix(" in den vordergrund")?
             } else {
                 t
             };
@@ -132,6 +140,10 @@ fn app_target(s: &str) -> Option<String> {
 }
 fn action_start(s: &str) -> bool {
     [
+        "fokussiere ",
+        "fokussier ",
+        "aktiviere ",
+        "hole ",
         "rechne ",
         "rechnen ",
         "rechnet ",

@@ -25,12 +25,16 @@ use windows_sys::{
 
 const SUMMON: i32 = 4;
 const MIC_KEY: i32 = 5;
+const ONE_KEY: i32 = 6;
 const START: i32 = 1;
 const STOP: i32 = 2;
 const APPROVE: i32 = 3;
 
 struct App {
     panel: Panel,
+    context: opendive::conversation::Conversation,
+    sketch: Option<tokio::sync::oneshot::Receiver<Result<opendive::diagram::Diagram>>>,
+    last_sketch: Option<opendive::diagram::Diagram>,
     live: Option<Live>,
     armed: Option<(Task, Instant)>,
     running: Option<Session>,
@@ -40,6 +44,11 @@ struct App {
 
 impl App {
     fn reset(&mut self, info: &str) {
+        self.sketch = None;
+        self.last_sketch = None;
+        if self.live.as_ref().is_some_and(|l| !l.typed) {
+            self.context.clear();
+        }
         self.live = None;
         self.running = None;
         self.armed = None;
@@ -57,6 +66,7 @@ impl App {
     }
 
     fn finish(&mut self, info: &str) {
+        self.sketch = None;
         if self.live.as_ref().is_some_and(|l| l.typed) {
             self.reset(info);
             return;
@@ -67,6 +77,7 @@ impl App {
             UnregisterHotKey(self.panel.main, APPROVE);
         }
         if let Some(live) = &mut self.live {
+            live.pending.clear();
             live.reviewed = None;
             live.cache = None;
             live.flow = None;
@@ -78,9 +89,11 @@ impl App {
     }
 
     fn answer(&mut self, text: &str) {
+        let pending = self.live.as_mut().map(|l| std::mem::take(&mut l.pending));
         self.finish(text);
         if let Some(live) = &mut self.live {
-            let speak = self.panel.speak && live.listener.reply(text);
+            live.pending = pending.unwrap_or_default();
+            let speak = live.pending.is_empty() && self.panel.speak && live.listener.reply(text);
             if speak {
                 live.speaking = Some(text.to_owned());
             }
@@ -132,6 +145,27 @@ impl App {
     /// The UI thread is the only owner of the current target. Between
     /// sessions only an explicit switch may change this identity.
     fn advance(&mut self) -> Result<()> {
+        if let Some(rx) = &mut self.sketch {
+            use tokio::sync::oneshot::error::TryRecvError;
+            let d = match rx.try_recv() {
+                Ok(value) => value?,
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Closed) => bail!("Zeichnung abgebrochen."),
+            };
+            self.sketch = None;
+            if self.live.as_ref().is_some_and(|l| {
+                l.template.model.as_ref().is_none_or(|m| {
+                    m.provider == model::Provider::Ollama
+                        && !m.name.to_lowercase().contains("cloud")
+                })
+            }) {
+                self.context.remember(&d.title, &d.explanation);
+            }
+            self.answer(&d.explanation);
+            self.panel.draw(&d);
+            self.last_sketch = Some(d);
+            return Ok(());
+        }
         if self.running.is_some() {
             return Ok(());
         }
@@ -165,6 +199,7 @@ impl App {
                     plan.calculation = None;
                     let result = value?;
                     if let Some((_, answer)) = result.rsplit_once(" = ") {
+                        self.context.number(answer);
                         plan.answer = Some(answer.to_string());
                     }
                     self.step_done(result, origin);
@@ -180,6 +215,7 @@ impl App {
                 return Ok(());
             };
             let site = browser.site;
+            self.context.visited(site, target);
             live.target = Some(target);
             plan.browser = None;
             self.step_done(format!("{} ist im Browser geöffnet.", site.name()), origin);
@@ -197,6 +233,7 @@ impl App {
                 }
                 return Ok(());
             };
+            self.context.switched(&change.name, target);
             let name = change.name.clone();
             live.target = Some(target);
             live.prior = None;
@@ -245,9 +282,7 @@ impl App {
                 live.prior = None;
                 live.target = None;
                 let mut opening = web::Opening::new(site);
-                if !plan.queue.is_empty() {
-                    opening.query = Some(query);
-                }
+                opening.query = Some(query);
                 plan.browser = Some(opening);
                 plan.after = Instant::now() + Duration::from_millis(650);
                 return Ok(());
@@ -265,7 +300,7 @@ impl App {
                     && (!opendive::apps::candidates(native).is_empty()
                         || opendive::apps::installed(native).is_some())
                 {
-                    plan.switch = Some(opendive::apps::Switch::new(native.into()));
+                    plan.switch = Some(self.context.switch(native.into()));
                     return Ok(());
                 }
                 if plan.queue.is_empty() || site.active().is_none() {
@@ -282,7 +317,7 @@ impl App {
                     None,
                 );
                 live.cache = None;
-                plan.switch = Some(opendive::apps::Switch::new(name));
+                plan.switch = Some(self.context.switch(name));
                 return Ok(());
             }
             Step::Task(instruction) => instruction,
@@ -309,6 +344,13 @@ impl App {
         let mut task = live.template.clone();
         task.continue_after &= plan.total == 1 && !plan.reading;
         task.preview_only |= plan.reading;
+        if task
+            .model
+            .as_ref()
+            .is_some_and(|m| m.provider == model::Provider::Ollama && !m.name.contains("cloud"))
+        {
+            task.history = self.context.history(&instruction);
+        }
         task.instruction = instruction;
         if task.model.is_some() {
             ensure!(
@@ -336,11 +378,24 @@ impl App {
         // Never hold a reference into the listener while processing commands.
         for _ in 0..32 {
             let Some(live) = &mut self.live else { break };
-            let speech = match live.listener.events.try_recv() {
-                Ok(event) => event,
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(_) if live.typed => break,
-                Err(_) => bail!("Spracherkennung beendet."),
+            let queued = if live.flow.is_none() && self.running.is_none() && self.sketch.is_none() {
+                live.pending.pop_front()
+            } else {
+                None
+            };
+            let speech = if let Some((text, started)) = queued {
+                if started.elapsed() > Duration::from_secs(12) {
+                    self.finish("Folgeauftrag abgelaufen. Bitte wiederholen.");
+                    continue;
+                }
+                Speech::Final(text, started)
+            } else {
+                match live.listener.events.try_recv() {
+                    Ok(event) => event,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(_) if live.typed => break,
+                    Err(_) => bail!("Spracherkennung beendet."),
+                }
             };
             match speech {
                 Speech::Level(n) => level = Some(n),
@@ -356,7 +411,7 @@ impl App {
                     self.panel.live(
                         "Hört zu",
                         if live.target.is_none() {
-                            "Nenne zuerst die App, etwa „Öffne den Editor“."
+                            "Sag zum Beispiel „Öffne YouTube“ oder „Zeichne einen Stromkreis“."
                         } else {
                             "Sag mir, was ich tun soll."
                         },
@@ -391,7 +446,15 @@ impl App {
                         {
                             live.cache = live.target.map(session::warm);
                         }
-                        self.panel.live("Hört zu", &text, None);
+                        self.panel.live(
+                            if self.panel.nano {
+                                "Vorläufig · Hört zu"
+                            } else {
+                                "Hört zu"
+                            },
+                            &text,
+                            None,
+                        );
                     }
                 }
                 Speech::Final(text, started) => match live::command(&text) {
@@ -399,7 +462,11 @@ impl App {
                         self.reset("Mikrofon aus.");
                         return Ok(());
                     }
-                    Command::Cancel => self.finish("Abgebrochen. Was möchtest du stattdessen tun?"),
+                    Command::Cancel => {
+                        self.panel.hide_drawing();
+                        self.last_sketch = None;
+                        self.finish("Abgebrochen. Was möchtest du stattdessen tun?");
+                    }
                     Command::Confirm => {
                         if live::may_approve(live.reviewed, started) {
                             live.reviewed = None;
@@ -426,18 +493,71 @@ impl App {
                         );
                     }
                     Command::Submit(mut instruction) => {
+                        self.panel.hide_drawing();
+                        self.sketch = None;
+                        let query = text.trim().to_lowercase();
+                        if live.flow.is_none()
+                            && self.running.is_none()
+                            && let Some(reply) = self.context.recall(&query)
+                        {
+                            self.last_sketch = None;
+                            self.answer(&reply);
+                            continue;
+                        }
+                        if opendive::diagram::requested(&query, self.last_sketch.as_ref()) {
+                            let model = live.template.model.clone();
+                            let prior = self.last_sketch.take();
+                            let http = self.client.clone();
+                            live.flow = None;
+                            live.cache = None;
+                            live.reviewed = None;
+                            live.pending.clear();
+                            live.prior = None;
+                            self.running = None;
+                            self.settling = None;
+                            unsafe {
+                                UnregisterHotKey(self.panel.main, APPROVE);
+                            }
+                            self.panel.clear();
+                            self.panel.live("Zeichne …", &query, None);
+                            let (mut tx, rx) = tokio::sync::oneshot::channel();
+                            self.sketch = Some(rx);
+                            tokio::spawn(async move {
+                                if let Some(d) =
+                                    opendive::diagram::Diagram::local(&query, prior.as_ref())
+                                {
+                                    let _ = tx.send(Ok(d));
+                                } else if let Some(m) = model {
+                                    tokio::select! {_=tx.closed()=>(),value=m.diagram(&http,&query,prior.as_ref())=>{let _=tx.send(value);}}
+                                } else {
+                                    let _ = tx.send(Err(anyhow::anyhow!(
+                                        "Für eigene Diagramme brauche ich ein Chatmodell."
+                                    )));
+                                }
+                            });
+                            continue;
+                        }
+                        self.last_sketch = None;
                         if live.template.model.as_ref().is_some_and(|model| {
                             model.provider == model::Provider::Ollama
                                 && !model.name.contains("cloud")
                         }) {
                             live.requests = 0;
                         }
-                        if live
-                            .flow
-                            .as_ref()
-                            .is_some_and(|p| p.switch.is_some() || p.browser.is_some())
+                        if live.flow.is_some()
+                            && live.reviewed.is_none()
+                            && !self.running.as_ref().is_some_and(Session::marking)
                         {
-                            self.finish("Fensterwechsel abgebrochen. Auftrag erneut sagen.");
+                            if live.pending.len() < 3 {
+                                live.pending.push_back((text, started));
+                                self.panel.live(
+                                    "Auftrag läuft",
+                                    "Dein nächster Auftrag ist vorgemerkt.",
+                                    None,
+                                );
+                            } else {
+                                self.finish("Zu viele gleichzeitige Aufträge. Bitte wiederholen.");
+                            }
                             continue;
                         }
                         if let Some(old) = live.target {
@@ -473,7 +593,8 @@ impl App {
                             let queue = if follow_up {
                                 [Step::Task(instruction)].into()
                             } else {
-                                match flow::compile(&text) {
+                                let request = self.context.resolve(&text, live.target);
+                                match flow::compile(&request) {
                                     Ok(steps) => steps,
                                     Err(e) => {
                                         self.finish(&e.to_string());
@@ -600,6 +721,7 @@ impl App {
         };
         self.armed = Some((
             Task {
+                history: vec![],
                 instruction,
                 model,
                 voice,
@@ -676,7 +798,7 @@ impl App {
             self.panel.live(
                 "Sprachsteuerung",
                 if self.panel.nano {
-                    "Cohere Transcribe 2 Nano wird geladen …"
+                    "Cohere Transcribe 2 wird geladen …"
                 } else {
                     "Vosk wird geladen …"
                 },
@@ -708,6 +830,7 @@ impl App {
                 changed_at: None,
                 prior: None,
                 cache: None,
+                pending: Default::default(),
                 requests: 0,
                 flow: None,
                 speaking: None,
@@ -760,6 +883,8 @@ impl App {
                     _ => true,
                 };
                 if changed {
+                    self.context.focus(next);
+                    live.pending.clear();
                     live.changed_at = Some(Instant::now());
                     live.target = next;
                     live.cache = None;
@@ -895,6 +1020,11 @@ impl App {
                     };
                 let detail = preview.action.describe();
                 if let Action::Answer { text } = &preview.action {
+                    if s.task.model.as_ref().is_some_and(|m| {
+                        m.provider == model::Provider::Ollama && !m.name.contains("cloud")
+                    }) {
+                        self.context.remember(&s.task.instruction, text);
+                    }
                     if let Some(plan) = self.live.as_mut().and_then(|l| l.flow.as_mut())
                         && !plan.queue.is_empty()
                         && plan.reading
@@ -1107,7 +1237,7 @@ impl App {
                 self.arm(true)?
             }
             WM_HOTKEY => match msg.wParam as i32 {
-                MIC_KEY => {
+                MIC_KEY | ONE_KEY => {
                     if self.live.is_some() || self.armed.is_some() || self.running.is_some() {
                         self.reset("Gestoppt. Mikrofon aus.");
                     } else {
@@ -1129,6 +1259,10 @@ impl App {
             },
             WM_TIMER if msg.hwnd == self.panel.main => self.check()?,
             session::WAKE => self.event()?,
+            WM_KEYDOWN if msg.wParam == VK_ESCAPE as usize && self.last_sketch.is_some() => {
+                self.panel.hide_drawing();
+                self.last_sketch = None;
+            }
             WM_KEYDOWN
                 if msg.wParam == VK_ESCAPE as usize
                     && self.running.is_none()
@@ -1155,6 +1289,9 @@ impl App {
 fn app(local: Option<String>) -> Result<()> {
     let mut app = App {
         panel: Panel::create()?,
+        context: Default::default(),
+        sketch: None,
+        last_sketch: None,
         live: None,
         armed: None,
         running: None,
@@ -1180,6 +1317,8 @@ fn app(local: Option<String>) -> Result<()> {
             });
         }
         app.panel.shortcut = opendive::hotkeys::register(app.panel.main as isize, SUMMON, b'D');
+        app.panel.one_key =
+            unsafe { RegisterHotKey(app.panel.main, ONE_KEY, MOD_NOREPEAT, VK_F9 as u32) != 0 };
         app.panel.mic_shortcut =
             opendive::hotkeys::register(app.panel.main as isize, MIC_KEY, b'M');
         app.panel.refresh();
