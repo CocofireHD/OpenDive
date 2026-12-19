@@ -1356,6 +1356,7 @@ fn shortcuts() -> Result<()> {
         ("Ctrl+Alt+Space", VK_SPACE as u32, MOD_CONTROL | MOD_ALT),
         ("Esc", VK_ESCAPE as u32, 0),
         ("F8", VK_F8 as u32, 0),
+        ("Ctrl+Enter", VK_RETURN as u32, MOD_CONTROL),
     ] {
         unsafe {
             if RegisterHotKey(panel.main, 1, mods | MOD_NOREPEAT, key) != 0 {
@@ -1378,6 +1379,20 @@ async fn main() -> Result<()> {
         Some("flow-child") => flow_child(),
         Some("flow-fixture") if args.len() == 2 => flow_fixture(&args[1]),
         Some("fixture") => external_window(),
+        Some("web") => {
+            let query = args.get(1).context("Provide a public query")?;
+            let http = opendive::model::client()?;
+            let model = args
+                .get(2)
+                .map(|name| {
+                    opendive::model::Model::new(opendive::model::Provider::Ollama, name.clone())
+                })
+                .transpose()?;
+            let now = Instant::now();
+            let reply = opendive::research::answer(&http, model.as_ref(), query).await?;
+            println!("{reply} ({} ms)", now.elapsed().as_millis());
+            Ok(())
+        }
         Some("shortcuts") => shortcuts(),
         Some("voice-fixture") => voice_fixture(&args[1..]),
         Some("replay") => replay(&args[1..]),
@@ -1427,7 +1442,7 @@ async fn main() -> Result<()> {
         }
         None | Some("cpu") => cpu(),
         _ => anyhow::bail!(
-            "usage: latency [mic | speaker | flow-fixture ORDER | replay FILE... | voice-fixture ORDER CONFIRM | reuse | shortcuts | offline COUNT | desktop COUNT | indexed COUNT | external COUNT | speak | voice-check | cpu | lookup | ocr | window | model PROVIDER MODEL_ID | sample PROVIDER MODEL_ID]"
+            "usage: latency [web QUERY [OLLAMA_MODEL] | mic | speaker | flow-fixture ORDER | replay FILE... | voice-fixture ORDER CONFIRM | reuse | shortcuts | offline COUNT | desktop COUNT | indexed COUNT | external COUNT | speak | voice-check | cpu | lookup | ocr | window | model PROVIDER MODEL_ID | sample PROVIDER MODEL_ID]"
         ),
     }
 }

@@ -188,6 +188,7 @@ impl Conversation {
                 if let Some(query) = s.strip_prefix(prefix)
                     && !query.contains(" auf ")
                     && !query.contains(" bei ")
+                    && crate::research::explicit(s).is_none()
                 {
                     return format!("suche auf {} nach {query}", site.name().to_lowercase());
                 }
@@ -286,6 +287,10 @@ mod tests {
         assert_eq!(
             c.expand("such dort nach katzen", Some(Site::YouTube)),
             "suche auf youtube nach katzen"
+        );
+        assert_eq!(
+            c.expand("suche nach katzen im web", Some(Site::YouTube)),
+            "suche nach katzen im web"
         );
         assert_ne!(c.expand("das erste", None), "öffne das erste video");
         assert_eq!(

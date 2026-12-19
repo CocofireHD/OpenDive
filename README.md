@@ -1,6 +1,6 @@
 # OpenDive
 
-A voice and text assistant for Windows 11 x64. Press **F9** once while working in an app, say what you want in German, and watch the result on screen. Use **Ctrl + Alt + D** to type instead. OpenDive is an independent open-source project. It does not use a ChatGPT subscription, Codex session or private OpenAI APIs.
+A voice and text assistant for Windows 11 x64. Press **F8** once while working in an app, say what you want in German, and watch the result on screen. Use **Ctrl + Alt + D** to type instead. OpenDive is an independent open-source project. It does not use a ChatGPT subscription, Codex session or private OpenAI APIs.
 
 ## Get started
 
@@ -15,7 +15,21 @@ cargo build --release --locked
 
 You can skip both downloads for typed input. The first script installs Vosk and a German model for live partial transcripts. The second adds [Cohere Transcribe 2 (2B)](https://huggingface.co/ggml-org/cohere-transcribe-2.0-GGUF) for final recognition, with a pinned Windows llama.cpp runtime. Allow about 2.4 GB of disk space. For smaller machines, use `Get-Transcribe.ps1` for Nano instead. Both packs can coexist. Both scripts verify pinned downloads with SHA-256. The speech assets live in the speech directory beside the portable executable or at the root of a source checkout. Keep them together.
 
-The interface and voice commands currently target German. The assistant can also locate English labels. The gear opens settings. Text replies are the default. Spoken replies are optional. Press **Esc** during a task to stop. F9 toggles the microphone globally while the app runs. Ctrl + Alt + M remains available, with Shift added if that combination is taken. Settings show the registered shortcuts. Wait for “Hört zu” before speaking. Initial GPU setup can take tens of seconds, particularly while another model is running.
+The interface and voice commands currently target German. The assistant can also locate English labels. The gear opens settings. Text replies are the default. Spoken replies are optional. Press **Esc** during a task to stop. F8 toggles the microphone globally while the app runs. Ctrl + Alt + M remains available, with Shift added if that combination is taken. Settings show the registered shortcuts. Wait for “Hört zu” before speaking. Initial GPU setup can take tens of seconds, particularly while another model is running.
+
+## Search the web
+
+Press **F8** and ask “Wann erschien GPT-5?” or type the question and press **Enter**. OpenDive displays a short text answer and its source domain. If you ask “Wann released das neue KI-Modell?” without a recent topic, it asks for the name. Say the name within a minute. Press **Esc** to cancel.
+
+Use the gear to set **Web**.
+
+- **Automatisch** (default) looks up recognized factual and time-sensitive questions automatically.
+- **Auf Anfrage** searches only when you click the magnifying glass or explicitly ask, for example “Suche im Web nach Polarlichtern”. The magnifying glass treats the entire field as search text.
+- **Aus** disables background web searches. Explicit app commands like “Suche auf YouTube nach Jazz” still control the requested site.
+
+OpenDive sends the search topic to DuckDuckGo’s free Instant Answer API. When the evidence is missing or the question needs recent information, it can also request DuckDuckGo’s public HTML results in the background. It never opens a browser or follows result links for research. DuckDuckGo may return no results or limit requests. No search API key is needed.
+
+The search request contains text only. If you select a chat model, it receives the question and short evidence snippets to draft an answer. Choose a local model to keep that step on your PC. Without a usable model, OpenDive shows a source excerpt. Search responses cannot trigger desktop actions. Use **Ctrl + Enter** to approve a pending desktop action or **Esc** to cancel it.
 
 ## Try a conversation
 
@@ -52,7 +66,7 @@ ollama pull qwen3.5:4b
 
 Restart OpenDive after benchmarking. The script compares up to five installed candidates on 12 synthetic German control-selection requests. It excludes warm-up and records hits, average server duration, prefill and generation time. It does not capture your screen. The local profile is tied to model digests. The profile measures a small task sample. Actual performance depends on screen complexity, model load time, context length, drivers and free memory.
 
-At startup OpenDive checks the local Ollama catalog on port 11434. It uses dedicated video memory and available RAM to filter known model families. Among measured candidates, it prefers higher accuracy and then lower latency. With no suitable measurements it may suggest an unmeasured model by size. With no suitable model it starts in Windows-only mode. Set **OPENDIVE_OFFLINE=1** to skip discovery. This setting does not block explicit website requests or manually selected providers. No weights are pulled on startup.
+At startup OpenDive checks the local Ollama catalog on port 11434. It uses dedicated video memory and available RAM to filter known model families. Among measured candidates, it prefers higher accuracy and then lower latency. With no suitable measurements it may suggest an unmeasured model by size. With no suitable model it starts in Windows-only mode. Set **OPENDIVE_OFFLINE=1** to skip discovery and disable background web searches. This setting does not block explicit website requests or manually selected providers. No weights are pulled on startup.
 
 ## Speech and context
 

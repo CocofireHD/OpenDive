@@ -61,7 +61,7 @@ impl Site {
     fn search_url(self, query: &str) -> Result<reqwest::Url> {
         let (path, key) = match self {
             Site::YouTube => ("results", "search_query"),
-            Site::Google | Site::GitHub => ("search", "q"),
+            Site::GitHub => ("search", "q"),
             _ => anyhow::bail!("Diese Website unterstützt noch keine direkte Suche."),
         };
         ensure!(

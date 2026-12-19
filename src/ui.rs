@@ -41,6 +41,8 @@ const CLOSE: usize = 214;
 pub const SETTINGS: usize = 216;
 pub const REPLIES: usize = 217;
 pub const ASR: usize = 220;
+pub const ENGINE: usize = 221;
+pub const SEARCH: usize = 222;
 pub const AUTO: usize = 218;
 const W: i32 = 552;
 const H: i32 = 188;
@@ -203,12 +205,12 @@ fn draw_panel(h: HWND, dc: HDC) {
     }
     waves(dc, 21, 26, 0, false);
     label(dc, rect(58, 8, 105, 34), "OpenDive", (17, 630, INK), MID);
-    if state & 8192 != 0 && state & 1024 == 0 {
+    if state & (8192 | 65536) != 0 && state & 1024 == 0 {
         label(
             dc,
             rect(174, 11, 220, 29),
             if state & 65536 != 0 {
-                "Mikrofon    F9"
+                "Mikrofon    F8"
             } else if state & 16384 != 0 {
                 "Mikrofon   Strg + Alt + ⇧ + M"
             } else {
@@ -312,7 +314,7 @@ fn draw_button(d: &DRAWITEMSTRUCT, state: usize) {
     let dc = d.hDC;
     let id = d.CtlID as usize;
     let mut r = d.rcItem;
-    let control = matches!(id, ARM | VOICE);
+    let control = matches!(id, ARM | VOICE | SEARCH);
     let top = matches!(id, SETTINGS | CLOSE | MINIMIZE);
     let base = if control || state & 512 == 0 {
         FIELD
@@ -332,14 +334,14 @@ fn draw_button(d: &DRAWITEMSTRUCT, state: usize) {
         0x444444
     } else if id == SETTINGS && state & 512 != 0 {
         FIELD
-    } else if top || id == PROVIDER || id == ACT {
+    } else if top || matches!(id, PROVIDER | ACT | ENGINE) {
         base
     } else {
         FIELD
     };
     let fg = if bg == INK {
         BG
-    } else if control || id == ACT || id == PROVIDER {
+    } else if control || matches!(id, PROVIDER | ACT | ENGINE) {
         INK
     } else {
         MUTE
@@ -357,6 +359,7 @@ fn draw_button(d: &DRAWITEMSTRUCT, state: usize) {
             MINIMIZE => "\u{e921}",
             CLOSE => "\u{e8bb}",
             SETTINGS => "\u{e713}",
+            SEARCH => "\u{e721}",
             VOICE => "\u{e720}",
             _ => "\u{e74a}",
         };
@@ -375,11 +378,13 @@ fn draw_button(d: &DRAWITEMSTRUCT, state: usize) {
         );
     } else {
         let name = text(d.hwndItem);
-        if id == ACT || id == PROVIDER {
+        if matches!(id, PROVIDER | ACT | ENGINE) {
             icon(
                 dc,
                 rect(2, 0, 22, 34),
-                if id == PROVIDER {
+                if id == ENGINE {
+                    "\u{e12b}"
+                } else if id == PROVIDER {
                     if state & 255 <= 2 {
                         "\u{e7f8}"
                     } else {
@@ -686,6 +691,7 @@ pub struct Panel {
     pub expanded: bool,
     pub shortcut: Binding,
     pub one_key: bool,
+    pub research: crate::research::Mode,
     pub mic_shortcut: Binding,
     pub quick: Option<crate::target::Target>,
     pub embed: bool,
@@ -791,6 +797,8 @@ impl Panel {
             button(ARM, "Auftrag senden", rect(436, 62, 42, 42));
             button(PROVIDER, "Windows lokal", rect(18, 120, 174, 34));
             button(ACT, "Steuern", rect(386, 120, 148, 34));
+            button(ENGINE, "", rect(0, 0, 1, 1));
+            button(SEARCH, "Im Web suchen", rect(0, 0, 1, 1));
             button(FORMAT, "", rect(0, 0, 1, 1));
             button(ASR, "", rect(0, 0, 1, 1));
             button(REPLIES, "", rect(0, 0, 1, 1));
@@ -875,6 +883,7 @@ impl Panel {
                 expanded: false,
                 shortcut: Binding::Denied,
                 one_key: false,
+                research: crate::research::Mode::load(),
                 mic_shortcut: Binding::Denied,
                 quick: None,
                 embed: false,
@@ -913,7 +922,13 @@ impl Panel {
             let response = compact && !s.is_empty();
             let extended = s.chars().count() > 68;
             let off = extra(self.choice, self.expanded);
-            let extra_height = if s.chars().count() > 128 {
+            let extra_height = if s.contains('\n') {
+                let lines = s
+                    .lines()
+                    .map(|line| line.chars().count().div_ceil(65).max(1))
+                    .sum::<usize>();
+                21 * lines.saturating_sub(1).min(5) as i32
+            } else if s.chars().count() > 128 {
                 44
             } else if extended {
                 21
@@ -1036,6 +1051,37 @@ impl Panel {
     pub fn options(&mut self, id: usize) {
         match id {
             SETTINGS => self.expanded = !self.expanded,
+            ENGINE => {
+                if crate::research::Mode::offline() {
+                    self.status("Websuche ist durch OPENDIVE_OFFLINE=1 deaktiviert.");
+                    return;
+                }
+                let modes = crate::research::Mode::ALL;
+                let selected = modes
+                    .iter()
+                    .position(|v| *v == self.research)
+                    .unwrap_or_default();
+                if let Some(i) = self.menu(ENGINE, &modes.map(|e| e.label()), selected) {
+                    self.research = modes[i];
+                    self.refresh();
+                    if self.research.save().is_err() {
+                        self.status("Nur für diese Sitzung geändert.");
+                    } else {
+                        self.status(match self.research {
+                            crate::research::Mode::Auto => {
+                                "Sachfragen mit DuckDuckGo nachschlagen. Antwort als Text."
+                            }
+                            crate::research::Mode::Explicit => {
+                                "Lupe anklicken oder „Suche im Web nach …“ sagen."
+                            }
+                            crate::research::Mode::Off => {
+                                "Hintergrundsuche aus. Explizite Website-Befehle bleiben verfügbar."
+                            }
+                        });
+                    }
+                    return;
+                }
+            }
             ASR => {
                 if let Some(i) = self.menu(
                     ASR,
@@ -1180,6 +1226,7 @@ impl Panel {
                     PROVIDERS[self.choice - 1].label()
                 },
             );
+            set(ENGINE, &format!("Web · {}", self.research.label()));
             set(
                 ACT,
                 if self.mode == AUTO {
@@ -1252,16 +1299,19 @@ impl Panel {
             let full = self.expanded;
             place(TARGET, 157, 17, 245, 21, full && self.quick.is_some());
             place(PROVIDER, 18, 120, 174, 34, full);
+            place(ENGINE, 199, 120, 181, 34, full);
             place(ACT, 386, 120, 148, 34, full);
             place(MINIMIZE, 458, 8, 36, 36, full);
             if full {
-                place(EDIT, 31, 71, 390, 26, true);
+                place(EDIT, 31, 71, 346, 26, true);
+                place(SEARCH, 390, 63, 40, 40, true);
                 place(SETTINGS, 416, 8, 36, 36, true);
                 place(CLOSE, 500, 8, 36, 36, true);
                 place(ARM, 436, 62, 42, 42, true);
                 place(VOICE, 485, 62, 42, 42, true);
             } else {
-                place(EDIT, 23, 18, 342, 26, true);
+                place(EDIT, 23, 18, 295, 26, true);
+                place(SEARCH, 328, 10, 40, 40, true);
                 place(SETTINGS, 371, 12, 36, 36, true);
                 place(VOICE, 411, 10, 40, 40, true);
                 place(ARM, 456, 10, 40, 40, true);
@@ -1280,7 +1330,7 @@ impl Panel {
                 &format!(
                     "Mikrofon  {}     ·     Leiste  {}",
                     if self.one_key {
-                        format!("F9  /  {}", self.mic_shortcut.caption('M'))
+                        format!("F8  /  {}", self.mic_shortcut.caption('M'))
                     } else {
                         self.mic_shortcut.caption('M')
                     },
@@ -1450,6 +1500,7 @@ impl Panel {
                 body
             };
             let height = match body.chars().count() {
+                _ if body.contains('\n') => 195,
                 0..=33 if head == "Hört zu" || marking => 58,
                 0..=57 => 88,
                 58..=110 => 124,
@@ -1590,6 +1641,7 @@ fn panel_profiles_and_layout() -> Result<()> {
     };
     panel.shortcut = Binding::Primary;
     panel.mic_shortcut = Binding::Alternate;
+    panel.one_key = true;
     panel.refresh();
     for (profile, filename) in [
         (0, "circuit"),

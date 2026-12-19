@@ -10,7 +10,7 @@ For other requests Windows OCR supplies rendered text. Text mode limits the numb
 
 ## Execution
 
-Direct navigation needs an unambiguous supported role and name. The assistant rechecks the target before dispatch and rejects obscured or changed locations. Unverified clicks require a preview. Approve with F8 or a new spoken confirmation. Each confirmation applies to one proposal. Esc cancels the session.
+Direct navigation needs an unambiguous supported role and name. The assistant rechecks the target before dispatch and rejects obscured or changed locations. Unverified clicks require a preview. Approve with Ctrl + Enter or a new spoken confirmation. Each confirmation applies to one proposal. Esc cancels the session.
 
 Automatic plans allow up to ten parsed steps, or six operations for an inferred plan. A model-driven continuation can run for up to six rounds. Short answers may be inserted into Notepad when explicitly requested. Unchanged observations, ambiguous windows and missing targets can stop a task. A reported click confirms input dispatch. The final outcome can depend on the target application.
 

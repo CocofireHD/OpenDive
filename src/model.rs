@@ -334,6 +334,22 @@ impl Model {
         let response = self.request(client, body, |_| {}).await?;
         crate::flow::validate(text, self.provider.raw(&response)?)
     }
+    pub async fn researched_answer(
+        &self,
+        client: &Client,
+        question: &str,
+        sources: &[crate::research::Source],
+    ) -> Result<String> {
+        let mut body = self.prompt(
+            crate::research::SYSTEM,
+            json!({"question":question,"sources":sources}).to_string(),
+        );
+        if self.provider == Provider::Ollama {
+            body["options"]["num_predict"] = json!(144);
+        }
+        let reply = self.request(client, body, |_| {}).await?;
+        crate::research::parse_answer(self.provider.raw(&reply)?, sources)
+    }
     pub async fn diagram(
         &self,
         http: &Client,

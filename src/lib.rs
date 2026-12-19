@@ -18,6 +18,7 @@ pub mod model;
 mod prefill;
 pub mod reading;
 pub mod reply;
+pub mod research;
 pub mod session;
 pub mod speech;
 pub mod target;

@@ -9,7 +9,8 @@ OpenDive uses native Win32 windows, system hotkeys, UI Automation and Windows OC
 | Ctrl + Alt + D | Bring up the input bar with the current app selected |
 | Ctrl + Alt + M | Start or stop the microphone |
 | Ctrl + Alt + Space | Select the focused window during manual targeting |
-| F8 | Approve a pending action |
+| F8 | Start or stop the microphone |
+| Ctrl + Enter | Approve a pending action |
 | Escape | Cancel an active task or minimize the idle bar |
 
 The first two shortcuts try an additional Shift modifier when occupied. Settings show the registered combinations. Avoid running multiple copies.

@@ -11,7 +11,7 @@ use opendive::{
     model::{self, PROVIDERS},
     target::{Target, cursor},
 };
-use opendive::{ui, web};
+use opendive::{research, ui, web};
 use session::{Event, Session, Task};
 use std::{
     ptr::null_mut,
@@ -32,6 +32,8 @@ const APPROVE: i32 = 3;
 
 struct App {
     panel: Panel,
+    questions: research::Dialogue,
+    online: Option<tokio::sync::oneshot::Receiver<Result<String>>>,
     context: opendive::conversation::Conversation,
     sketch: Option<tokio::sync::oneshot::Receiver<Result<opendive::diagram::Diagram>>>,
     last_sketch: Option<opendive::diagram::Diagram>,
@@ -44,10 +46,12 @@ struct App {
 
 impl App {
     fn reset(&mut self, info: &str) {
+        self.online = None;
         self.sketch = None;
         self.last_sketch = None;
         if self.live.as_ref().is_some_and(|l| !l.typed) {
             self.context.clear();
+            self.questions = Default::default();
         }
         self.live = None;
         self.running = None;
@@ -66,6 +70,7 @@ impl App {
     }
 
     fn finish(&mut self, info: &str) {
+        self.online = None;
         self.sketch = None;
         if self.live.as_ref().is_some_and(|l| l.typed) {
             self.reset(info);
@@ -215,10 +220,18 @@ impl App {
                 return Ok(());
             };
             let site = browser.site;
+            let searched = browser.query.is_some();
             self.context.visited(site, target);
             live.target = Some(target);
             plan.browser = None;
-            self.step_done(format!("{} ist im Browser geöffnet.", site.name()), origin);
+            self.step_done(
+                if searched {
+                    format!("Suchergebnisse auf {} geöffnet.", site.name())
+                } else {
+                    format!("{} ist im Browser geöffnet.", site.name())
+                },
+                origin,
+            );
             return Ok(());
         }
         if let Some(change) = &mut plan.switch {
@@ -441,7 +454,9 @@ impl App {
                         && live.flow.is_none()
                         && !self.running.as_ref().is_some_and(Session::marking)
                     {
-                        if live.cache.is_none()
+                        if self.online.is_none()
+                            && live.cache.is_none()
+                            && !research::may_be_question(&text)
                             && (live.template.text_only || live.template.model.is_none())
                         {
                             live.cache = live.target.map(session::warm);
@@ -495,7 +510,16 @@ impl App {
                     Command::Submit(mut instruction) => {
                         self.panel.hide_drawing();
                         self.sketch = None;
+                        self.online = None;
                         let query = text.trim().to_lowercase();
+                        if !live.typed {
+                            let request = self.questions.route(&query, self.panel.research, false);
+                            if !matches!(request, research::Request::Local) {
+                                let model = live.template.model.clone();
+                                self.research(request, model)?;
+                                continue;
+                            }
+                        }
                         if live.flow.is_none()
                             && self.running.is_none()
                             && let Some(reply) = self.context.recall(&query)
@@ -679,6 +703,9 @@ impl App {
     }
 
     fn arm(&mut self, voice: bool) -> Result<()> {
+        if self.online.is_some() {
+            return Ok(());
+        }
         let p = &self.panel;
         let instruction = p.instruction();
 
@@ -686,6 +713,12 @@ impl App {
             voice || !instruction.is_empty(),
             "Gib zuerst einen Auftrag ein."
         );
+        if !voice {
+            let request = self.questions.route(&instruction, p.research, false);
+            if !matches!(request, research::Request::Local) {
+                return self.research(request, p.selected_model().ok().flatten());
+            }
+        }
         let model = p.selected_model()?;
         let preview_only = p.mode == ui::GUIDE || p.embed;
         let destination = if let Some(m) = &model {
@@ -871,7 +904,72 @@ impl App {
         Ok(())
     }
 
+    fn research(&mut self, request: research::Request, model: Option<model::Model>) -> Result<()> {
+        self.sketch = None;
+        self.last_sketch = None;
+        self.running = None;
+        self.settling = None;
+        if let Some(l) = &mut self.live {
+            l.flow = None;
+            l.reviewed = None;
+            l.prior = None;
+            l.cache = None;
+            l.pending.clear();
+        }
+        unsafe {
+            UnregisterHotKey(self.panel.main, APPROVE);
+        }
+        self.panel.clear();
+        let q = match request {
+            research::Request::Ask(q) => q,
+            research::Request::Reply(msg) => {
+                self.finish(msg);
+                return Ok(());
+            }
+            research::Request::Local => return Ok(()),
+        };
+        if self.live.is_none() {
+            unsafe {
+                ensure!(
+                    SetTimer(self.panel.main, 1, 25, None) != 0,
+                    "Websuche nicht verfügbar."
+                );
+                RegisterHotKey(self.panel.main, STOP, MOD_NOREPEAT, VK_ESCAPE as u32);
+            }
+            self.panel.status("Suche mit DuckDuckGo …");
+        } else {
+            self.panel.live("Suche mit DuckDuckGo …", &q, None);
+        }
+        let http = self.client.clone();
+        let (mut tx, rx) = tokio::sync::oneshot::channel();
+        self.online = Some(rx);
+        tokio::spawn(async move {
+            tokio::select! {
+                _=tx.closed()=>(),
+                value=research::answer(&http,model.as_ref(),&q)=>{let _=tx.send(value);}
+            }
+        });
+        Ok(())
+    }
     fn check(&mut self) -> Result<()> {
+        if let Some(rx) = &mut self.online {
+            use tokio::sync::oneshot::error::TryRecvError;
+            let response = match rx.try_recv() {
+                Ok(Ok(reply)) => Some(reply),
+                Err(TryRecvError::Empty) => None,
+                _ => Some("Websuche fehlgeschlagen. Bitte erneut versuchen.".into()),
+            };
+            if let Some(reply) = response {
+                self.online = None;
+                // Always plain text, never dispatch or speak network data.
+                if self.live.as_ref().is_some_and(|l| !l.typed) {
+                    self.panel.live("Webantwort · Hört zu", &reply, None);
+                } else {
+                    self.reset(&reply);
+                }
+                return Ok(());
+            }
+        }
         if let Some(live) = &mut self.live {
             // A fresh local request can follow an idle foreground change.
             // Never transfer a pending click, partial utterance or remote scope.
@@ -889,13 +987,15 @@ impl App {
                     live.target = next;
                     live.cache = None;
                     live.prior = None;
-                    let message = next
-                        .and_then(|t| opendive::apps::process_of(t.hwnd))
-                        .map_or_else(
-                            || "Nenne die App, mit der wir arbeiten.".to_string(),
-                            |n| format!("{} ist aktiv.", flow::display(&n)),
-                        );
-                    self.panel.live("Hört zu", &message, None);
+                    if self.online.is_none() {
+                        let message = next
+                            .and_then(|t| opendive::apps::process_of(t.hwnd))
+                            .map_or_else(
+                                || "Nenne die App, mit der wir arbeiten.".to_string(),
+                                |n| format!("{} ist aktiv.", flow::display(&n)),
+                            );
+                        self.panel.live("Hört zu", &message, None);
+                    }
                 }
             } else if (live.ready || self.panel.mode != ui::AUTO)
                 && let Some(source) = live.target
@@ -1016,7 +1116,12 @@ impl App {
                 }
                 let hotkey = executable
                     && unsafe {
-                        RegisterHotKey(self.panel.main, APPROVE, MOD_NOREPEAT, VK_F8 as u32) != 0
+                        RegisterHotKey(
+                            self.panel.main,
+                            APPROVE,
+                            MOD_CONTROL | MOD_NOREPEAT,
+                            VK_RETURN as u32,
+                        ) != 0
                     };
                 let detail = preview.action.describe();
                 if let Action::Answer { text } = &preview.action {
@@ -1061,8 +1166,8 @@ impl App {
                         live.flow = None;
                     }
                     let head = if executable && live.typed {
-                        ensure!(hotkey, "F8 ist belegt.");
-                        "F8 bestätigen · Esc abbrechen"
+                        ensure!(hotkey, "Strg + Enter ist belegt.");
+                        "Strg + Enter bestätigen · Esc abbrechen"
                     } else if executable {
                         "„Bestätigen“ oder „Abbrechen“"
                     } else {
@@ -1080,9 +1185,12 @@ impl App {
                     self.panel.live(head, &transcript, preview.point);
                     live.reviewed = executable.then(Instant::now);
                 } else {
-                    ensure!(!executable || hotkey, "F8 ist belegt. Aktion abgebrochen.");
+                    ensure!(
+                        !executable || hotkey,
+                        "Strg + Enter ist belegt. Aktion abgebrochen."
+                    );
                     let keys = if executable {
-                        "F8  Bestätigen    Esc  Abbrechen"
+                        "Strg + Enter  Bestätigen    Esc  Abbrechen"
                     } else {
                         "Klicken zum Ausblenden"
                     };
@@ -1204,12 +1312,30 @@ impl App {
                 }
             }
             ui::CONTROL
-                if self.armed.is_none() && self.running.is_none() && self.live.is_none() =>
+                if self.armed.is_none()
+                    && self.running.is_none()
+                    && self.live.is_none()
+                    && self.online.is_none() =>
             {
                 match msg.wParam {
                     ui::ARM => self.arm(false)?,
                     ui::VOICE => self.arm(true)?,
-                    ui::ASR
+                    ui::SEARCH => {
+                        let q = self.panel.instruction();
+                        if q.is_empty() {
+                            self.panel
+                                .status("Suchbegriff eingeben und auf die Lupe klicken.");
+                            unsafe {
+                                SetFocus(self.panel.field(ui::EDIT));
+                            }
+                        } else {
+                            let request = self.questions.route(&q, self.panel.research, true);
+                            let model = self.panel.selected_model().ok().flatten();
+                            self.research(request, model)?;
+                        }
+                    }
+                    ui::ENGINE
+                    | ui::ASR
                     | ui::REPLIES
                     | ui::FOLLOW
                     | ui::PROVIDER
@@ -1238,7 +1364,11 @@ impl App {
             }
             WM_HOTKEY => match msg.wParam as i32 {
                 MIC_KEY | ONE_KEY => {
-                    if self.live.is_some() || self.armed.is_some() || self.running.is_some() {
+                    if self.live.is_some()
+                        || self.armed.is_some()
+                        || self.running.is_some()
+                        || self.online.is_some()
+                    {
                         self.reset("Gestoppt. Mikrofon aus.");
                     } else {
                         self.panel.quick = Target::foreground().ok();
@@ -1289,6 +1419,8 @@ impl App {
 fn app(local: Option<String>) -> Result<()> {
     let mut app = App {
         panel: Panel::create()?,
+        questions: Default::default(),
+        online: None,
         context: Default::default(),
         sketch: None,
         last_sketch: None,
@@ -1318,7 +1450,7 @@ fn app(local: Option<String>) -> Result<()> {
         }
         app.panel.shortcut = opendive::hotkeys::register(app.panel.main as isize, SUMMON, b'D');
         app.panel.one_key =
-            unsafe { RegisterHotKey(app.panel.main, ONE_KEY, MOD_NOREPEAT, VK_F9 as u32) != 0 };
+            unsafe { RegisterHotKey(app.panel.main, ONE_KEY, MOD_NOREPEAT, VK_F8 as u32) != 0 };
         app.panel.mic_shortcut =
             opendive::hotkeys::register(app.panel.main as isize, MIC_KEY, b'M');
         app.panel.refresh();
