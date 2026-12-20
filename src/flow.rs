@@ -21,8 +21,8 @@ const MAX: usize = 10;
 
 pub fn display(s: &str) -> &str {
     match s {
-        "notepad" => "Editor",
-        "calculator" => "Rechner",
+        "notepad" => "Notepad",
+        "calculator" => "Calculator",
         "msedge" => "Edge",
         "chrome" => "Chrome",
         "firefox" => "Firefox",
@@ -57,7 +57,9 @@ pub fn app_name(name: &str) -> String {
         "visual studio code" | "vs code" | "v s code" => "code",
         "datei explorer" | "datei-explorer" | "windows explorer" => "explorer",
         "powerpoint" => "powerpnt",
-        "einstellungen" | "windows einstellungen" => "systemsettings",
+        "settings" | "windows settings" | "einstellungen" | "windows einstellungen" => {
+            "systemsettings"
+        }
         "teams" | "microsoft teams" => "ms-teams",
         _ => n,
     }
@@ -70,6 +72,9 @@ fn app_target(s: &str) -> Option<String> {
         "fokussier ",
         "fokussiert ",
         "focus ",
+        "open ",
+        "switch to ",
+        "launch ",
         "aktiviere ",
         "hole ",
         "wechselt zu ",
@@ -103,7 +108,7 @@ fn app_target(s: &str) -> Option<String> {
                 .unwrap_or(t);
             let name = app_name(t);
             // "Öffne Hilfe" is a window action, not an executable path.
-            if prefix.starts_with("öff")
+            if (prefix.starts_with("öff") || matches!(prefix, "open " | "switch to " | "launch "))
                 && !matches!(
                     name.as_str(),
                     "notepad"
@@ -146,8 +151,15 @@ fn action_start(s: &str) -> bool {
     [
         "fokussiere ",
         "fokussier ",
+        "open ",
+        "switch to ",
+        "launch ",
         "aktiviere ",
         "hole ",
+        "click ",
+        "type ",
+        "write ",
+        "show me ",
         "rechne ",
         "rechnen ",
         "rechnet ",
@@ -211,6 +223,9 @@ fn clauses(s: &str) -> Vec<&str> {
             continue;
         }
         for sep in [
+            " and then ",
+            " and ",
+            " then ",
             " und danach ",
             " und dann ",
             " danach ",
@@ -239,13 +254,21 @@ fn append(plan: &mut VecDeque<Step>, sentence: &str) -> Result<()> {
                 && name
                     .chars()
                     .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ')),
-            "App-Name nicht erkannt."
+            "Unrecognized app name."
         );
         plan.push_back(Step::Switch(name));
         return Ok(());
     }
     // A destination can follow "schreibe das Ergebnis in den Editor".
-    for prefix in ["schreibe ", "schreib ", "tippe ", "füge ", "kopiere "] {
+    for prefix in [
+        "type ",
+        "write ",
+        "schreibe ",
+        "schreib ",
+        "tippe ",
+        "füge ",
+        "kopiere ",
+    ] {
         if let Some(body) = sentence.strip_prefix(prefix) {
             let mut value = body
                 .strip_suffix(" ein")
@@ -296,11 +319,11 @@ fn append(plan: &mut VecDeque<Step>, sentence: &str) -> Result<()> {
             } else {
                 ensure!(
                     !matches!(prefix, "füge " | "kopiere "),
-                    "Zuerst eine Quelle angeben."
+                    "Specify a source first."
                 );
                 ensure!(
                     !value.is_empty() && !value.contains('"'),
-                    "Diktat nicht eindeutig."
+                    "Ambiguous dictation."
                 );
                 plan.push_back(Step::Task(format!("Tippe \"{value}\"")));
             }
@@ -308,7 +331,7 @@ fn append(plan: &mut VecDeque<Step>, sentence: &str) -> Result<()> {
         }
     }
     let Command::Submit(task) = live::command(sentence) else {
-        bail!("Steuerwort bitte einzeln sprechen.")
+        bail!("Speak control words separately.")
     };
     plan.push_back(Step::Task(task));
     Ok(())
@@ -378,7 +401,7 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
         .trim_end_matches(['.', '?', '!', ','])
         .to_lowercase();
     let mut normalized = raw.as_str();
-    while let Some(tail) = ["ähm, ", "äh, ", "ähm ", "äh ", "bitte "]
+    while let Some(tail) = ["please ", "ähm, ", "äh, ", "ähm ", "äh ", "bitte "]
         .iter()
         .find_map(|p| normalized.strip_prefix(p))
     {
@@ -394,13 +417,21 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
         .replace("zeige mir, ", "zeige mir ");
     ensure!(
         !normalized.is_empty() && normalized.len() <= 2048,
-        "Auftrag leer oder zu lang."
+        "Empty or oversized request."
     );
     let mut plan = VecDeque::new();
     let parts = clauses(&normalized);
     let mut background = false;
     for (index, clause) in parts.iter().enumerate() {
-        let mut clause = clause.trim_start_matches("bitte ");
+        let mut clause = clause
+            .trim_start_matches("bitte ")
+            .trim_start_matches("please ");
+        if !clause.starts_with("type ") && !clause.starts_with("write ") {
+            ensure!(
+                !crate::intent::negated_english(clause),
+                "Negated command. No action taken."
+            );
+        }
         if index == 0
             && let Some(request) = [
                 " im hintergrund",
@@ -446,21 +477,21 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
             .iter()
             .any(|p| clause.starts_with(p))
         {
-            bail!("Verneinter Befehl. Nichts ausgeführt.");
+            bail!("Negated command. No action taken.");
         }
         if crate::desktop::requested(clause) {
             plan.push_back(Step::Desktop);
-            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            ensure!(plan.len() <= MAX, "Up to ten steps per command.");
             continue;
         }
         if let Some(rename) = crate::desktop::Rename::parse(clause, text)? {
             plan.push_back(Step::Rename(rename));
-            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            ensure!(plan.len() <= MAX, "Up to ten steps per command.");
             continue;
         }
         if let Some(step) = crate::tabs::command(clause) {
             plan.push_back(step);
-            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            ensure!(plan.len() <= MAX, "Up to ten steps per command.");
             continue;
         }
         if let Some(expr) = crate::calculator::parse(clause) {
@@ -468,7 +499,7 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
                 plan.push_back(Step::Switch("calculator".into()));
             }
             plan.push_back(Step::Calculate(expr));
-            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            ensure!(plan.len() <= MAX, "Up to ten steps per command.");
             continue;
         }
         let utterance = clause;
@@ -481,7 +512,7 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
                 plan.pop_back();
             }
             plan.push_back(Step::Search(site, query.to_owned()));
-            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            ensure!(plan.len() <= MAX, "Up to ten steps per command.");
             continue;
         }
         if crate::controls::selector(utterance).is_some_and(|s| s.role == "video")
@@ -522,11 +553,11 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
                 .split_once(' ')
                 .map_or(utterance, |(_, subject)| subject);
             plan.push_back(Step::Task(format!("{verb} {subject}")));
-            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            ensure!(plan.len() <= MAX, "Up to ten steps per command.");
             continue;
         }
         if let Some(site) = crate::web::command(clause) {
-            ensure!(plan.len() < MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            ensure!(plan.len() < MAX, "Up to ten steps per command.");
             plan.push_back(Step::Website(site));
             continue;
         }
@@ -535,10 +566,10 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
             && clause.contains(" und ")
             && app_target(clause).is_none()
         {
-            bail!("App-Wechsel unklar. Bitte die App noch einmal nennen.")
+            bail!("Unclear switch. Repeat the app name.")
         }
         append(&mut plan, clause)?;
-        ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+        ensure!(plan.len() <= MAX, "Up to ten steps per command.");
     }
     if background {
         return Ok([Step::Browse(crate::browse::Batch::parse(plan)?)].into());
@@ -556,7 +587,7 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
         ensure!(
             plan.iter()
                 .any(|s| matches!(s, Step::Read(_) | Step::Calculate(_))),
-            "Keine lesbare Quelle genannt."
+            "No readable source named."
         );
     }
     Ok(plan)
@@ -566,7 +597,7 @@ pub fn insert(answer: &str) -> Result<String> {
         !answer.is_empty()
             && answer.encode_utf16().count() <= 160
             && !answer.chars().any(|c| c.is_control()),
-        "Keine kurze Antwort zum Einfügen."
+        "No short answer to insert."
     );
     // Embedded quotes must not terminate the local literal.
     Ok(format!("Tippe \"{}\"", answer.replace('"', "”")))
@@ -805,7 +836,7 @@ mod tests {
 }
 // An optional language model can untangle a goal whose source and destination
 // occur inside a sentence. Only the user's spoken text goes into this request.
-pub const SYSTEM: &str = r#"Convert the German user goal into a short Windows plan. Only use app IDs from allowed_apps, never infer other apps. Return exactly one JSON object. No commentary. For reading info from the currently selected app into the Windows editor use {"steps":[{"read":"Fasse den sichtbaren Text in einem Satz zusammen"},{"focus":"notepad"},{"insert":true}]}. If the source was named, focus it first. Operations: {"focus":"firefox"} for an explicitly named app, {"read":"short instruction for reading current window only"} to get a short answer, {"insert":true} to put the last answer in notepad only if explicitly requested, {"click":"visible navigation label"}, {"scroll":"up"} or {"scroll":"down"}, {"dictate":"literal words from the user"}. Do not start shells, run commands, submit, send, purchase, delete, change permissions or handle secrets. If impossible or ambiguous return {"steps":[]}. 6 operations maximum."#;
+pub const SYSTEM: &str = r#"Convert the user goal into a short Windows plan. Only use app IDs from allowed_apps, never infer other apps. Return exactly one JSON object. No commentary. For reading info from the currently selected app into the Windows editor use {"steps":[{"read":"Fasse den sichtbaren Text in einem Satz zusammen"},{"focus":"notepad"},{"insert":true}]}. If the source was named, focus it first. Operations: {"focus":"firefox"} for an explicitly named app, {"read":"short instruction for reading current window only"} to get a short answer, {"insert":true} to put the last answer in notepad only if explicitly requested, {"click":"visible navigation label"}, {"scroll":"up"} or {"scroll":"down"}, {"dictate":"literal words from the user"}. Do not start shells, run commands, submit, send, purchase, delete, change permissions or handle secrets. If impossible or ambiguous return {"steps":[]}. 6 operations maximum."#;
 
 pub fn allowed(text: &str) -> Vec<String> {
     let mut ids = Vec::new();
@@ -996,6 +1027,26 @@ mod planner_tests {
         );
         assert!(validate(text, r#"{"steps":[]}"#).is_err());
         assert!(validate(text, r#"{"steps":[{"insert":true}]}"#).is_err());
+    }
+    #[test]
+    fn english_voice_commands() {
+        let q = compile("Please open Notepad and type hello world").unwrap();
+        assert_eq!(q[0], Step::Switch("notepad".into()));
+        assert_eq!(q[1], Step::Task("Tippe \"hello world\"".into()));
+        assert!(compile("do not open calculator").is_err());
+        assert!(compile("please don't open a new tab").is_err());
+        assert!(matches!(
+            compile("open a new tab").unwrap()[0],
+            Step::Tab(crate::tabs::Shortcut::New)
+        ));
+        assert!(matches!(
+            compile("next tab").unwrap()[0],
+            Step::Tab(crate::tabs::Shortcut::Next)
+        ));
+        assert_eq!(
+            compile("switch to calculator").unwrap()[0],
+            Step::Switch("calculator".into())
+        );
     }
     #[test]
     fn routine_goals_stay_local() {

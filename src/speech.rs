@@ -1,4 +1,4 @@
-//! Streaming German speech. Both microphone and deterministic replay use the
+//! Streaming speech. Both microphone and deterministic replay use the
 //! same 16 kHz PCM decoder. Audio stays on the worker, never in the UI queue.
 use anyhow::{Context, Result, bail, ensure};
 
@@ -55,7 +55,7 @@ pub enum Speech {
 
 pub fn assets() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
-    let dir = exe.parent().context("Programmordner fehlt")?;
+    let dir = exe.parent().context("Missing program folder")?;
     let path = dir.join("speech");
     if path.is_dir() {
         return Ok(path);
@@ -68,7 +68,7 @@ pub fn assets() -> Result<PathBuf> {
     {
         return Ok(root.join("speech"));
     }
-    bail!("Sprachpaket fehlt. Bitte den Ordner speech neben opendive.exe entpacken.")
+    bail!("Speech pack missing. Run Get-Speech.ps1 or put the speech folder beside opendive.exe.")
 }
 
 // A Vosk model is immutable and shareable between recognizers. Retain the
@@ -87,18 +87,39 @@ impl Drop for Weights {
     }
 }
 static WEIGHTS: std::sync::Mutex<Option<Weights>> = std::sync::Mutex::new(None);
+/// English is the default for new installs. Keep German-only bundles usable.
+pub fn language() -> &'static str {
+    static LANGUAGE: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    LANGUAGE.get_or_init(|| match std::env::var("OPENDIVE_LANGUAGE").as_deref() {
+        Ok("de") => "de",
+        Ok("en") => "en",
+        _ if assets().is_ok_and(|d| {
+            !d.join("vosk-model-small-en-us-0.15/am/final.mdl").is_file()
+                && d.join("vosk-model-small-de-0.15/am/final.mdl").is_file()
+        }) =>
+        {
+            "de"
+        }
+        _ => "en",
+    })
+}
+
 pub fn prepare_streaming() -> Result<()> {
     let mut slot = WEIGHTS
         .lock()
-        .map_err(|_| anyhow::anyhow!("Sprachmodell nicht verfügbar"))?;
+        .map_err(|_| anyhow::anyhow!("Speech model unavailable"))?;
     if slot.is_some() {
         return Ok(());
     }
     let dir = assets()?;
-    let path = dir.join("vosk-model-small-de-0.15");
+    let path = dir.join(if language() == "de" {
+        "vosk-model-small-de-0.15"
+    } else {
+        "vosk-model-small-en-us-0.15"
+    });
     ensure!(
         path.join("am/final.mdl").is_file(),
-        "Deutsches Sprachmodell fehlt."
+        "Missing speech model. Run Get-Speech.ps1 for the selected language."
     );
     let name = CString::new(path.to_string_lossy().as_bytes())?;
     // Load the bundled x64 ABI and its private dependencies by absolute
@@ -108,17 +129,14 @@ pub fn prepare_streaming() -> Result<()> {
             dir.join("libvosk.dll"),
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
         )
-        .context("Vosk konnte nicht geladen werden")?;
+        .context("Vosk could not load")?;
         let set_log = *dll.get::<unsafe extern "C" fn(i32)>(b"vosk_set_log_level\0")?;
         let create =
             *dll.get::<unsafe extern "C" fn(*const c_char) -> Handle>(b"vosk_model_new\0")?;
         let release = *dll.get::<Release>(b"vosk_model_free\0")?;
         set_log(-1);
         let model = create(name.as_ptr());
-        ensure!(
-            !model.is_null(),
-            "Sprachmodell konnte nicht geöffnet werden."
-        );
+        ensure!(!model.is_null(), "Could not open speech model.");
         *slot = Some(Weights {
             model,
             release,
@@ -135,7 +153,7 @@ impl Decoder {
     fn with_nano(nano: bool) -> Result<Self> {
         if nano {
             crate::transcribe::prepare()
-                .context("Cohere nicht bereit. Wähle Vosk in den Einstellungen.")?;
+                .context("Cohere is unavailable. Choose Vosk in Settings.")?;
         }
         Self::streaming(nano)
     }
@@ -143,8 +161,8 @@ impl Decoder {
         prepare_streaming()?;
         let slot = WEIGHTS
             .lock()
-            .map_err(|_| anyhow::anyhow!("Sprachmodell nicht verfügbar"))?;
-        let weights = slot.as_ref().context("Sprachmodell fehlt")?;
+            .map_err(|_| anyhow::anyhow!("Speech model unavailable"))?;
+        let weights = slot.as_ref().context("Missing speech model")?;
         let dll = &weights.dll;
         unsafe {
             let open =
@@ -155,7 +173,7 @@ impl Decoder {
             let partial = *dll.get::<Read>(b"vosk_recognizer_partial_result\0")?;
             let result = *dll.get::<Read>(b"vosk_recognizer_result\0")?;
             let recognizer = open(weights.model, 16000.);
-            ensure!(!recognizer.is_null(), "Spracherkennung nicht verfügbar.");
+            ensure!(!recognizer.is_null(), "Speech recognition unavailable.");
             Ok(Self {
                 recognizer,
                 reset,
@@ -189,10 +207,7 @@ impl Decoder {
         }
     }
     pub fn push(&mut self, pcm: &[i16], captured: Instant) -> Result<Option<Speech>> {
-        ensure!(
-            !pcm.is_empty() && pcm.len() <= 16000,
-            "Ungültiger Audioblock"
-        );
+        ensure!(!pcm.is_empty() && pcm.len() <= 16000, "Invalid audio block");
         let loud = pcm.iter().any(|v| v.unsigned_abs() > 720);
         // Vosk can emit its silence timeout a few frames INTO the next
         // command. Restart an idle recognizer before that timer can split
@@ -219,7 +234,7 @@ impl Decoder {
             }
             ensure!(
                 buf.len() + pcm.len() <= 560000,
-                "Bitte in kürzeren Sätzen sprechen (max. 35 Sekunden)."
+                "Please speak in shorter sentences (35 seconds maximum)."
             );
             buf.extend_from_slice(pcm);
         }
@@ -227,7 +242,7 @@ impl Decoder {
             self.started.get_or_insert(captured);
         }
         let status = unsafe { (self.accept)(self.recognizer, pcm.as_ptr(), pcm.len() as i32) };
-        ensure!(status >= 0, "Fehler beim Erkennen der Sprache");
+        ensure!(status >= 0, "Speech recognition failed");
         // A partial like "Pausiere das Video" can still acquire a negation.
         // Leave the decoder open across a short pause. Bound the extra wait
         // independently of the level meter so background noise cannot stall it.
@@ -246,7 +261,7 @@ impl Decoder {
                 || endpoint_ready(self.quiet_samples, self.endpoint_samples, &self.last));
         let read = if done { self.result } else { self.partial };
         let raw = unsafe { read(self.recognizer) };
-        ensure!(!raw.is_null(), "Leeres Sprachergebnis");
+        ensure!(!raw.is_null(), "Empty transcript");
         let v: serde_json::Value =
             serde_json::from_slice(unsafe { CStr::from_ptr(raw) }.to_bytes())?;
         let text = v[if done { "text" } else { "partial" }]
@@ -304,7 +319,7 @@ impl Decoder {
                             })
                             .map_err(|_| {
                                 anyhow::anyhow!(
-                                    "Spracherkennung kommt nicht hinterher. Bitte erneut starten."
+                                    "Speech recognition fell behind. Restart listening."
                                 )
                             })?;
                         self.in_flight += 1;
@@ -411,7 +426,7 @@ struct Mic {
 fn ok(status: u32) -> Result<()> {
     ensure!(
         status == 0,
-        "Windows-Audiofehler {status}. Standardmikrofon und Datenschutz-Einstellungen prüfen."
+        "Windows audio error {status}. Check the default microphone and privacy settings."
     );
     Ok(())
 }
@@ -461,11 +476,11 @@ impl Mic {
             let last = self.buffers.as_ptr().add((self.next + len - 1) % len);
             ensure!(
                 std::ptr::addr_of!((*last).header.dwFlags).read_volatile() & WHDR_DONE == 0,
-                "Audiodaten veraltet. Sitzung gestoppt."
+                "Audio expired. Session stopped."
             );
             ensure!(
                 (*p).header.dwBytesRecorded as usize == BLOCK * 2,
-                "Unvollständiger Audioblock."
+                "Incomplete audio block."
             );
             let data = (*p).data;
             ok(waveInAddBuffer(
@@ -554,7 +569,7 @@ impl Listener {
                         if let Speech::Final(ref s, _) = event {
                             ensure!(
                                 s == "öffne den editor und schreibe hallo welt und öffne den rechner",
-                                "Testaufnahme nicht erkannt."
+                                "Test audio was not recognized."
                             );
                         }
                         tx.send(event)?;
@@ -567,7 +582,7 @@ impl Listener {
                 test()
                     .err()
                     .map(|e| e.to_string())
-                    .unwrap_or("Test beendet.".into()),
+                    .unwrap_or("Test complete.".into()),
             ));
         });
         Ok(Self {
@@ -588,8 +603,8 @@ impl Listener {
             .spawn(move || {
                 let result = listen(&tx, stop, receive, nano);
                 let message = match result {
-                    Err(e) => format!("Mikrofon gestoppt. {e:#}"),
-                    Ok(()) => "Sprachsitzung beendet.".into(),
+                    Err(e) => format!("Mic stopped. {e:#}"),
+                    Ok(()) => "Voice session ended.".into(),
                 };
                 let _ = tx.send(Speech::End(message));
             })?;
@@ -697,7 +712,7 @@ fn listen(
         let Some(block) = mic.read()? else {
             ensure!(
                 last.elapsed() < Duration::from_secs(3),
-                "Mikrofon liefert kein Signal."
+                "No microphone signal."
             );
             std::thread::sleep(Duration::from_millis(5));
             continue;
@@ -730,7 +745,7 @@ pub fn check_mic() -> Result<()> {
             Speech::Partial(..) | Speech::Final(..) | Speech::Skipped(_) | Speech::Resumed(_) => (),
         }
     }
-    let ready = ready.context("Mikrofon war nicht bereit")?;
+    let ready = ready.context("Microphone was not ready")?;
     println!(
         "Live decoder ready in {:?}. Microphone: 10 x 40 ms PCM at 16 kHz in {:?}. No audio saved.",
         ready.duration_since(start),

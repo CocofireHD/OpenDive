@@ -131,9 +131,9 @@ pub async fn ordinal(t: Target, s: Selector) -> Result<Control> {
         tokio::time::sleep(std::time::Duration::from_millis(320)).await;
     }
     anyhow::bail!(if s.role == "video" {
-        "Kein passender YouTube-Videolink sichtbar. Prüfe die Seite oder die Cookie-Abfrage."
+        "No matching YouTube video link visible. Check the page and cookie prompt."
     } else {
-        "Zu wenige passende Elemente sichtbar. Scrolle zur gewünschten Stelle."
+        "Too few matches in view. Scroll to the target."
     })
 }
 pub async fn buttons(t: Target) -> Result<Vec<Control>> {
@@ -154,7 +154,7 @@ pub async fn tab(t: Target, query: &str) -> Result<Control> {
 
 fn select_tab<'a>(list: &'a [Control], query: &str) -> Result<&'a Control> {
     let query = crate::voice::clean(query);
-    ensure!(!query.is_empty(), "Tab-Titel fehlt.");
+    ensure!(!query.is_empty(), "Missing tab title.");
     let mut tabs = list.iter().filter(|c| c.role == "tab");
     if !query.contains(' ') {
         let numbers = [
@@ -165,11 +165,11 @@ fn select_tab<'a>(list: &'a [Control], query: &str) -> Result<&'a Control> {
             .position(|v| *v == query)
             .or_else(|| selector(&format!("tab {query}")).map(|s| s.index))
         {
-            return tabs.nth(index).context("Dieser Tab ist nicht sichtbar.");
+            return tabs.nth(index).context("This tab is hidden.");
         }
         ensure!(
             !query.chars().all(|c| c.is_ascii_digit()),
-            "Ungültige Tab-Nummer."
+            "Invalid tab number."
         );
     }
     let names = tabs
@@ -183,12 +183,10 @@ fn select_tab<'a>(list: &'a [Control], query: &str) -> Result<&'a Control> {
             query.chars().count() >= 3 && format!(" {name} ").contains(&format!(" {query} "))
         }
     });
-    let found = hits
-        .next()
-        .context("Kein sichtbarer Tab mit diesem Titel.")?;
+    let found = hits.next().context("No visible tab with this title.")?;
     ensure!(
         hits.next().is_none(),
-        "Mehrere passende Tabs. Nenne die Position oder den genauen Titel."
+        "Multiple matching tabs. Specify a position or the exact title."
     );
     Ok(found.0)
 }
@@ -268,10 +266,7 @@ fn scan(t: Target, scope: Scope) -> Result<Vec<Control>> {
             &cache,
         )?;
         if scope == Scope::Tabs {
-            ensure!(
-                found.Length()? <= 500,
-                "Zu viele Tabs für eine eindeutige Auswahl."
-            );
+            ensure!(found.Length()? <= 500, "Too many tabs for a unique match.");
         }
         for i in 0..found.Length()?.min(500) {
             // A web page can expose its own ARIA tabs. Exclude the document

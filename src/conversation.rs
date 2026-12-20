@@ -78,7 +78,7 @@ impl Conversation {
             | "wiederhole das ergebnis" => self
                 .value
                 .as_ref()
-                .map(|n| format!("Das letzte Ergebnis war {n}.")),
+                .map(|n| format!("The last result was {n}.")),
             "wiederhole deine antwort"
             | "sag das nochmal"
             | "was hast du gesagt"
@@ -312,7 +312,7 @@ mod tests {
         c.number("108");
         assert_eq!(
             c.recall("Was war das letzte Ergebnis?").as_deref(),
-            Some("Das letzte Ergebnis war 108.")
+            Some("The last result was 108.")
         );
         assert_eq!(c.recall("Sag das nochmal").as_deref(), Some("antwort"));
         assert!(c.recall("schreibe das ergebnis").is_none());

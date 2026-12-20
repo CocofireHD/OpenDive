@@ -77,7 +77,7 @@ impl Lookup {
                     | "outlook"
                     | "obsidian"
             ),
-            "Eingabe bitte prüfen."
+            "Check your input."
         );
         unsafe {
             let el = self.api.GetFocusedElement()?;
@@ -92,10 +92,10 @@ impl Lookup {
                         .to_string()
                         .trim()
                         .is_empty(),
-                "Test benötigt einen leeren Editor."
+                "This test requires an empty Notepad document."
             );
             let ranges = pattern.GetSelection()?;
-            ensure!(ranges.Length()? == 1, "Keine eindeutige Einfügemarke");
+            ensure!(ranges.Length()? == 1, "No unique caret");
             let r = ranges.GetElement(0)?;
             ensure!(
                 r.CompareEndpoints(
@@ -116,7 +116,7 @@ impl Lookup {
             let el = self.api.GetFocusedElement()?;
             let pattern: IUIAutomationTextPattern = el.GetCurrentPatternAs(UIA_TextPatternId)?;
             let ranges = pattern.GetSelection()?;
-            ensure!(ranges.Length()? == 1, "Einfügemarke nicht eindeutig");
+            ensure!(ranges.Length()? == 1, "Ambiguous caret");
             let r = ranges.GetElement(0)?;
             if r.CompareEndpoints(
                 TextPatternRangeEndpoint_Start,
@@ -185,7 +185,7 @@ impl Lookup {
                 }
             }
             t.check()?;
-            let (_, point, index) = best.context("Kein Scrollbereich")?;
+            let (_, point, index) = best.context("No scroll area")?;
             Ok((point, nodes.GetElement(index)?))
         }
     }
@@ -207,7 +207,7 @@ impl Lookup {
         scroll_element(&element, steps, || {
             ensure!(
                 !cancelled() && crate::target::cursor()? == origin,
-                "Scrollen abgebrochen."
+                "Scrolling canceled."
             );
             target.check()?;
             target.hit(point)
@@ -238,7 +238,7 @@ impl Lookup {
                     title.split_whitespace().eq(name.split_whitespace())
                         && !item.CurrentIsOffscreen()?.as_bool()
                         && item.CurrentIsEnabled()?.as_bool(),
-                    "Tab hat sich geändert."
+                    "Tab changed."
                 );
                 let Ok(select) = item.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
                     UIA_SelectionItemPatternId,
@@ -259,10 +259,10 @@ impl Lookup {
                         return Ok(true);
                     }
                 }
-                anyhow::bail!("Tab-Wechsel konnte nicht geprüft werden.");
+                anyhow::bail!("Could not verify tab switch.");
             }
         }
-        anyhow::bail!("Tab nicht mehr sichtbar.")
+        anyhow::bail!("Tab no longer visible.")
     }
     pub fn find(&self, hwnd: isize, label: &str) -> Result<(i32, i32)> {
         self.locate(hwnd, label, false)
@@ -270,7 +270,7 @@ impl Lookup {
     pub fn navigation(&self, hwnd: isize, label: &str) -> Result<(i32, i32)> {
         ensure!(
             crate::flow::navigation(label),
-            "Kein eindeutiges Navigationsziel."
+            "No unique navigation target."
         );
         self.locate(hwnd, label, true)
     }
@@ -315,7 +315,7 @@ impl Lookup {
                         ]
                         .contains(&role)
                             && el.CurrentName()?.to_string().to_lowercase() == label.to_lowercase(),
-                        "Navigation nicht eindeutig."
+                        "Ambiguous navigation."
                     );
                 }
                 let rect = el.CurrentBoundingRectangle()?;
@@ -378,6 +378,6 @@ fn scroll_element(
                 return Ok(true);
             }
         }
-        anyhow::bail!("Scrollen angefordert, aber keine Bewegung erkannt.");
+        anyhow::bail!("Scroll requested but no movement detected.");
     }
 }

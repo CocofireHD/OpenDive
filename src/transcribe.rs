@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Mutex};
 
 fn preference() -> Result<PathBuf> {
     Ok(
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LocalAppData fehlt")?)
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Missing LocalAppData")?)
             .join("OpenDive")
             .join("asr.txt"),
     )
@@ -49,13 +49,13 @@ pub fn enabled() -> bool {
 pub fn save(i: usize) -> Result<()> {
     let value = ["vosk", "nano", "gpu", "cpu"]
         .get(i)
-        .context("Unbekanntes Modell")?;
+        .context("Unknown model")?;
     selection().store(i, Ordering::Release);
     if let Ok(mut cache) = ENGINE.try_lock() {
         *cache = None;
     }
     let path = preference()?;
-    std::fs::create_dir_all(path.parent().context("Kein Profil")?)?;
+    std::fs::create_dir_all(path.parent().context("No profile")?)?;
     std::fs::write(path, value)?;
     Ok(())
 }
@@ -85,7 +85,7 @@ impl FinalPass {
             prepare()?;
             self.0 = ENGINE
                 .lock()
-                .map_err(|_| anyhow::anyhow!("ASR nicht verfügbar"))?
+                .map_err(|_| anyhow::anyhow!("Speech recognition unavailable"))?
                 .take();
         }
         recognize_with(&mut self.0, pcm)
@@ -95,7 +95,7 @@ impl FinalPass {
 pub fn prepare() -> Result<()> {
     let mut slot = ENGINE
         .lock()
-        .map_err(|_| anyhow::anyhow!("ASR nicht verfügbar"))?;
+        .map_err(|_| anyhow::anyhow!("Speech recognition unavailable"))?;
     let mode = mode();
     if slot.as_ref().is_none_or(|m| match m {
         Engine::Nano(_) => mode != 1,
@@ -133,19 +133,19 @@ pub fn prepare() -> Result<()> {
         let tokenizer = session
             .metadata()?
             .custom("tokenizer")
-            .context("Cohere-Tokenizer fehlt")?;
+            .context("Missing Cohere tokenizer")?;
         let json: serde_json::Value = serde_json::from_str(&tokenizer)?;
         let map = json["model"]["vocab"]
             .as_object()
-            .context("Wortliste fehlt")?;
+            .context("Missing vocabulary")?;
         ensure!(
             !map.is_empty() && map.len() <= 200_000,
-            "Ungültige Wortliste"
+            "Invalid vocabulary"
         );
         let mut vocab = vec![String::new(); map.len()];
         for (piece, id) in map {
-            let id = id.as_u64().context("Ungültige Token-ID")? as usize;
-            *vocab.get_mut(id).context("Falsche Token-ID")? = piece.clone();
+            let id = id.as_u64().context("Invalid token ID")? as usize;
+            *vocab.get_mut(id).context("Wrong token ID")? = piece.clone();
         }
         let prompt = [
             "▁",
@@ -153,13 +153,17 @@ pub fn prepare() -> Result<()> {
             "<|startoftranscript|>",
             "<|pnc|>",
             "<|clean|>",
-            "<|de|>",
+            if crate::speech::language() == "de" {
+                "<|de|>"
+            } else {
+                "<|en|>"
+            },
         ]
         .iter()
         .map(|k| {
             map.get(*k)
                 .and_then(|v| v.as_i64())
-                .context("Sprach-Token fehlt")
+                .context("Missing language token")
         })
         .collect::<Result<Vec<_>>>()?;
         *slot = Some(Engine::Nano(Box::new(Cohere {
@@ -174,16 +178,16 @@ pub fn prepare() -> Result<()> {
 pub fn recognize(samples: &[i16]) -> Result<String> {
     let mut slot = ENGINE
         .lock()
-        .map_err(|_| anyhow::anyhow!("ASR nicht verfügbar"))?;
+        .map_err(|_| anyhow::anyhow!("Speech recognition unavailable"))?;
     recognize_with(&mut slot, samples)
 }
 
 fn recognize_with(slot: &mut Option<Engine>, samples: &[i16]) -> Result<String> {
     ensure!(
         (320..=560000).contains(&samples.len()),
-        "Bitte kürzer sprechen (max. 35 Sekunden)."
+        "Shorten your command to 35 seconds or less."
     );
-    let nano = match slot.as_mut().context("Sprachmodell nicht bereit")? {
+    let nano = match slot.as_mut().context("Speech model not ready")? {
         Engine::Full(worker, _) => {
             let result = worker.recognize(samples);
             if result.is_err() {
@@ -216,10 +220,10 @@ fn decode(vocab: &[String], ids: &[i64]) -> Result<String> {
             "<|nospeech|>" => return Ok(String::new()),
             "<pad>" => continue,
             t if t.starts_with("<|") || t == "<unk>" => {
-                anyhow::bail!("Sprache unklar. Bitte wiederholen.")
+                anyhow::bail!("Speech unclear. Please repeat.")
             }
             t if t.len() == 6 && t.starts_with("<0x") && t.ends_with('>') => bytes.push(
-                u8::from_str_radix(t.get(3..5).context("Ungültiges Byte")?, 16)?,
+                u8::from_str_radix(t.get(3..5).context("Invalid byte")?, 16)?,
             ),
             t => bytes.extend(t.replace('▁', " ").as_bytes()),
         }

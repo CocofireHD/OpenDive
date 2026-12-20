@@ -22,7 +22,11 @@ pub fn requested(raw: &str) -> bool {
     let s = s.trim_end_matches(" bitte").trim_end_matches(" und");
     matches!(
         s,
-        "geh auf den desktop"
+        "show desktop"
+            | "show the desktop"
+            | "go to the desktop"
+            | "go to desktop"
+            | "geh auf den desktop"
             | "gehe auf den desktop"
             | "geh zum desktop"
             | "gehe zum desktop"
@@ -65,7 +69,7 @@ pub fn show(expected: Option<Target>) -> Result<()> {
     let current = Target::foreground()?;
     ensure!(
         expected.is_some_and(|t| t.same_window(current)),
-        "Fenster vor dem Desktop-Wechsel geändert."
+        "Window changed before switching to desktop."
     );
     current.show_desktop()
 }
@@ -103,14 +107,14 @@ impl Rename {
         let body = body.trim_start_matches("bitte ").trim_end_matches(" bitte");
         ensure!(
             !crate::intent::negated(body),
-            "Kein Umbenennen bei verneintem Auftrag."
+            "Negated request. Nothing renamed."
         );
         let (source, destination) = if let Some((from, to)) = body.split_once(" um in ") {
             (from, Some(to))
         } else {
             let body = body
                 .strip_suffix(" um")
-                .context("Unvollständiger Auftrag zum Umbenennen.")?;
+                .context("Incomplete rename request.")?;
             match body.split_once(" in ") {
                 Some((from, to)) => (from, Some(to)),
                 None => (body, None),
@@ -136,24 +140,24 @@ impl Rename {
         {
             (false, name)
         } else {
-            bail!("Nenne genau einen Desktop-Ordner oder eine Datei.")
+            bail!("Name exactly one desktop folder or file.")
         };
         let source = source.trim_matches(['"', '„', '“', '”']);
-        ensure!(valid_name(source), "Unklarer Name auf dem Desktop.");
+        ensure!(valid_name(source), "Ambiguous desktop name.");
         let destination = destination
             .map(|name| -> Result<_> {
                 // Recover capitalization from the original final transcript.
                 let name = name.trim_matches(['"', '„', '“', '”']);
                 ensure!(
                     valid_name(name) && !name.contains(" und "),
-                    "Ungültiger neuer Name."
+                    "Invalid new name."
                 );
                 let text = original.to_lowercase();
-                let start = text.rfind(name).context("Neuer Name fehlt.")?;
+                let start = text.rfind(name).context("Missing new name.")?;
                 let value = original
                     .get(start..start + name.len())
                     .filter(|s| s.to_lowercase() == name)
-                    .context("Neuer Name nicht eindeutig erkannt.")?;
+                    .context("New name unclear.")?;
                 Ok(value.to_string())
             })
             .transpose()?;
@@ -185,16 +189,16 @@ impl Rename {
                         | FILE_ATTRIBUTE_REPARSE_POINT
                         | FILE_ATTRIBUTE_SYSTEM)
                     == 0,
-                "Geschützte Einträge und Verknüpfungen bleiben unverändert."
+                "Protected items and links remain unchanged."
             );
-            ensure!(found.is_none(), "Mehrere passende Dateien auf dem Desktop.");
+            ensure!(found.is_none(), "Multiple matching files on the desktop.");
             found = Some(path);
         }
         found.with_context(|| format!("„{}“ auf dem Desktop nicht gefunden.", self.source))
     }
 
     fn rename(&self, path: &Path, name: &str) -> Result<String> {
-        ensure!(valid_name(name), "Ungültiger neuer Name.");
+        ensure!(valid_name(name), "Invalid new name.");
         let mut dest = path.with_file_name(name);
         if !self.folder {
             if let Some(ext) = path.extension()
@@ -204,7 +208,7 @@ impl Rename {
             }
             ensure!(
                 dest.extension() == path.extension(),
-                "Dateiendung bleibt unverändert."
+                "File extension cannot change."
             );
         }
         // MoveFileW never replaces an existing destination, even if it is
@@ -221,7 +225,7 @@ impl Rename {
     }
 
     pub fn run(&self) -> Result<String> {
-        ensure!(active(), "Zum Umbenennen muss der Desktop aktiv sein.");
+        ensure!(active(), "Focus the desktop to rename a file.");
         let mut buf = [0; 260];
         ensure!(
             unsafe {
@@ -233,16 +237,16 @@ impl Rename {
                     buf.as_mut_ptr(),
                 )
             } == 0,
-            "Desktop nicht gefunden."
+            "Desktop not found."
         );
         let root = PathBuf::from(String::from_utf16(
             &buf[..buf
                 .iter()
                 .position(|v| *v == 0)
-                .context("Ungültiger Desktop-Pfad")?],
+                .context("Invalid desktop path")?],
         )?);
         let path = self.find(&root)?;
-        ensure!(active(), "Desktop nicht mehr aktiv.");
+        ensure!(active(), "Desktop no longer active.");
         if let Some(name) = &self.destination {
             return self.rename(&path, name);
         }
@@ -262,9 +266,9 @@ impl Rename {
                 status
             };
             CoUninitialize();
-            ensure!(status >= 0, "Windows konnte das Umbenennen nicht starten.");
+            ensure!(status >= 0, "Windows could not start renaming.");
         }
-        Ok("Umbenennen gestartet. Neuen Namen eingeben und Enter drücken.".into())
+        Ok("Renaming started. Enter a new name and press Enter.".into())
     }
 }
 fn wide(path: &Path) -> Vec<u16> {

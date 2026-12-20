@@ -23,49 +23,49 @@ impl Stream {
         }
         let data = line.strip_prefix("data:").unwrap_or(line).trim();
         if data == "[DONE]" {
-            ensure!(self.complete, "Stream vorzeitig beendet.");
+            ensure!(self.complete, "Stream ended early.");
             return Ok(());
         }
-        let v: Value = serde_json::from_str(data).context("Ungültiger Stream")?;
+        let v: Value = serde_json::from_str(data).context("Invalid stream")?;
         ensure!(
             v["error"].is_null() && v["type"] != "error",
-            "API-Stream meldet einen Fehler."
+            "API stream error."
         );
         let delta = match provider {
             Provider::Ollama => {
                 ensure!(
                     !self.complete && v["message"]["tool_calls"].is_null(),
-                    "Unerwartete Ollama-Antwort"
+                    "Unexpected Ollama reply"
                 );
                 if v["done"] == true {
-                    ensure!(v["done_reason"] != "length", "Ollama-Ausgabe gekürzt");
+                    ensure!(v["done_reason"] != "length", "Ollama output truncated");
                     self.complete = true;
                 }
                 &v["message"]["content"]
             }
             Provider::OpenAi => match v["type"].as_str() {
                 Some("response.output_text.delta") => {
-                    ensure!(!self.complete, "Doppeltes Ergebnis");
+                    ensure!(!self.complete, "Duplicate result");
                     &v["delta"]
                 }
                 Some("response.completed") => {
-                    ensure!(!self.complete, "Doppeltes Ergebnis");
+                    ensure!(!self.complete, "Duplicate result");
                     let raw = provider.raw(&v["response"])?;
                     ensure!(
                         self.text.is_empty() || self.text.trim() == raw,
-                        "Widersprüchliche Antwort"
+                        "Conflicting reply"
                     );
                     self.last = Some(v["response"].clone());
                     self.complete = true;
                     return Ok(());
                 }
                 Some("response.failed" | "response.incomplete" | "response.refusal.delta") => {
-                    bail!("Antwort nicht abgeschlossen.")
+                    bail!("Incomplete reply.")
                 }
                 _ => return Ok(()),
             },
             Provider::Claude => {
-                ensure!(!self.complete, "Doppelte Claude-Antwort");
+                ensure!(!self.complete, "Duplicate Claude reply");
                 match v["type"].as_str() {
                     Some("content_block_start") => {
                         let kind = v["content_block"]["type"].as_str();
@@ -75,24 +75,24 @@ impl Stream {
                         self.blocks += 1;
                         ensure!(
                             kind == Some("text") && self.blocks == 1,
-                            "Ungültiger Claude-Block"
+                            "Invalid Claude block"
                         );
                         &v["content_block"]["text"]
                     }
                     Some("content_block_delta") if v["delta"]["type"] == "text_delta" => {
-                        ensure!(self.blocks == 1 && !self.stopped, "Unerwarteter Text");
+                        ensure!(self.blocks == 1 && !self.stopped, "Unexpected text");
                         &v["delta"]["text"]
                     }
                     Some("message_delta") => {
                         ensure!(
                             v["delta"]["stop_reason"] == "end_turn",
-                            "Claude-Ausgabe unvollständig."
+                            "Incomplete Claude output."
                         );
                         self.stopped = true;
                         return Ok(());
                     }
                     Some("message_stop") => {
-                        ensure!(self.stopped, "Antwort abgebrochen");
+                        ensure!(self.stopped, "Reply interrupted");
                         self.complete = true;
                         return Ok(());
                     }
@@ -100,21 +100,21 @@ impl Stream {
                 }
             }
             _ => {
-                let choices = v["choices"].as_array().context("Kein Chat-Stream")?;
+                let choices = v["choices"].as_array().context("No chat stream")?;
                 if choices.is_empty() && !v["usage"].is_null() {
                     return Ok(());
                 }
-                ensure!(choices.len() == 1 && !self.complete, "Mehrdeutige Antwort.");
+                ensure!(choices.len() == 1 && !self.complete, "Ambiguous reply.");
                 let c = &choices[0];
                 ensure!(
                     (c["index"].is_null() || c["index"] == 0)
                         && c["delta"]["tool_calls"].is_null()
                         && c["delta"]["function_call"].is_null()
                         && c["delta"]["refusal"].is_null(),
-                    "Unzulässige Modellaktion"
+                    "Disallowed model action"
                 );
                 if !c["finish_reason"].is_null() {
-                    ensure!(c["finish_reason"] == "stop", "Modellantwort abgebrochen.");
+                    ensure!(c["finish_reason"] == "stop", "Model reply interrupted.");
                     self.complete = true;
                 }
                 &c["delta"]["content"]
@@ -123,16 +123,16 @@ impl Stream {
         if let Some(t) = delta.as_str() {
             self.text.push_str(t);
         }
-        ensure!(self.text.len() <= 8192, "Streamantwort zu groß.");
+        ensure!(self.text.len() <= 8192, "Stream response too large.");
         Ok(())
     }
     fn finish(self, p: Provider) -> Result<Value> {
         ensure!(
             self.complete,
-            "Verbindung vor vollständiger Antwort beendet."
+            "Connection closed before the reply was complete."
         );
         Ok(match p {
-            Provider::OpenAi => self.last.context("Kein Ergebnis")?,
+            Provider::OpenAi => self.last.context("No result")?,
             Provider::Claude => {
                 json!({"stop_reason":"end_turn","content":[{"type":"text","text":self.text}]})
             }
@@ -183,7 +183,7 @@ pub(super) async fn receive(
     let mut previous = String::new();
     while let Some(bytes) = response.chunk().await? {
         size += bytes.len();
-        ensure!(size <= 256 * 1024, "Antwort zu groß.");
+        ensure!(size <= 256 * 1024, "Reply too large.");
         pending.extend_from_slice(&bytes);
         streamed |= pending.starts_with(b"data:") || pending.starts_with(b"event:");
         if !streamed {

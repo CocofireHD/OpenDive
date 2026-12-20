@@ -116,7 +116,7 @@ impl App {
             live.cache = None;
             live.flow = None;
             live.prior = None;
-            self.panel.live("Hört zu", info, None);
+            self.panel.live("Listening", info, None);
         } else {
             self.reset(info);
         }
@@ -133,9 +133,9 @@ impl App {
             }
             self.panel.live(
                 if speak {
-                    "Liest vor  ·  Mikrofon pausiert"
+                    "Speaking  ·  Mic paused"
                 } else {
-                    "Antwort  ·  Hört zu"
+                    "Answer  ·  Listening"
                 },
                 text,
                 None,
@@ -161,7 +161,7 @@ impl App {
         {
             early.phase = Phase::Done;
             live.flow = None;
-            self.panel.live("Hört weiter zu", &result, None);
+            self.panel.live("Still listening", &result, None);
             return;
         }
         if plan.queue.is_empty() {
@@ -173,7 +173,7 @@ impl App {
             });
         } else {
             self.panel.live(
-                &format!("Schritt {} von {}", plan.completed, plan.total),
+                &format!("Step {} of {}", plan.completed, plan.total),
                 &result,
                 None,
             );
@@ -188,7 +188,7 @@ impl App {
             let d = match rx.try_recv() {
                 Ok(value) => value?,
                 Err(TryRecvError::Empty) => return Ok(()),
-                Err(TryRecvError::Closed) => bail!("Zeichnung abgebrochen."),
+                Err(TryRecvError::Closed) => bail!("Drawing canceled."),
             };
             self.sketch = None;
             if self
@@ -229,7 +229,7 @@ impl App {
             return Ok(());
         };
         let origin = plan.origin;
-        ensure!(cursor()? == origin, "Maus bewegt. Auftrag angehalten.");
+        ensure!(cursor()? == origin, "Pointer moved. Task paused.");
         if Instant::now() < plan.after {
             return Ok(());
         }
@@ -238,12 +238,9 @@ impl App {
                 live.target = Target::foreground().ok();
                 self.context.focus(live.target);
                 plan.desktop_until = None;
-                self.step_done("Desktop ist aktiv.".into(), origin);
+                self.step_done("Desktop is active.".into(), origin);
             } else {
-                ensure!(
-                    Instant::now() < until,
-                    "Desktop konnte nicht aktiviert werden."
-                );
+                ensure!(Instant::now() < until, "Could not activate the desktop.");
             }
             return Ok(());
         }
@@ -256,7 +253,7 @@ impl App {
                     plan.planner = None;
                 }
                 Err(TryRecvError::Empty) => return Ok(()),
-                Err(TryRecvError::Closed) => bail!("Planung abgebrochen."),
+                Err(TryRecvError::Closed) => bail!("Planning canceled."),
             }
         }
         if let Some(job) = &mut plan.browse {
@@ -267,7 +264,7 @@ impl App {
                     self.step_done(value?, origin);
                 }
                 Err(TryRecvError::Empty) => (),
-                Err(TryRecvError::Closed) => bail!("Browse abgebrochen."),
+                Err(TryRecvError::Closed) => bail!("Browse canceled."),
             }
             return Ok(());
         }
@@ -284,7 +281,7 @@ impl App {
                     self.step_done(result, origin);
                 }
                 Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Closed) => bail!("Berechnung abgebrochen."),
+                Err(TryRecvError::Closed) => bail!("Calculation canceled."),
             }
             return Ok(());
         }
@@ -300,9 +297,9 @@ impl App {
             plan.browser = None;
             self.step_done(
                 if searched {
-                    format!("Suchergebnisse auf {} geöffnet.", site.name())
+                    format!("Opened search results on {}.", site.name())
                 } else {
-                    format!("{} ist im Browser geöffnet.", site.name())
+                    format!("Opened {} in the browser.", site.name())
                 },
                 origin,
             );
@@ -312,8 +309,8 @@ impl App {
             let Some(target) = change.poll(live.target)? else {
                 if change.needs_focus {
                     self.panel.live(
-                        "Windows wartet auf den Fensterwechsel",
-                        &format!("Aktiviere {} mit Alt + Tab.", flow::display(&change.name)),
+                        "Waiting for the window to change",
+                        &format!("Switch to {} with Alt + Tab.", flow::display(&change.name)),
                         None,
                     );
                     plan.after = Instant::now() + Duration::from_millis(120);
@@ -326,28 +323,28 @@ impl App {
             live.prior = None;
             live.cache = None;
             plan.switch = None;
-            self.step_done(format!("{} ist aktiv.", flow::display(&name)), origin);
+            self.step_done(format!("{} is active.", flow::display(&name)), origin);
             return Ok(());
         }
-        let head = format!("Schritt {} von {}", plan.completed + 1, plan.total);
-        let step = plan.queue.pop_front().context("Auftrag unvollständig.")?;
+        let head = format!("Step {} of {}", plan.completed + 1, plan.total);
+        let step = plan.queue.pop_front().context("Incomplete command.")?;
         plan.reading = matches!(&step, Step::Read(_));
         let instruction = match step {
             Step::Read(prompt) => {
                 ensure!(
                     live.template.model.is_some(),
-                    "Für diese Frage bitte zuerst ein Chatmodell wählen."
+                    "Choose a chat model for this question."
                 );
                 format!(
-                    "Antworte ausschließlich mit dem gewünschten Text als answer, höchstens 140 Zeichen. Keine Eingaben. {prompt}"
+                    "Return only the requested text as answer, in English, up to 140 characters. No actions. {prompt}"
                 )
             }
             Step::Calculate(expr) => {
                 ensure!(
                     !live.template.preview_only && self.panel.mode == ui::AUTO,
-                    "Wähle Automatik zum Rechnen."
+                    "Choose Auto to calculate."
                 );
-                let target = live.target.context("Kein Rechner ausgewählt.")?;
+                let target = live.target.context("No calculator selected.")?;
                 self.panel.live(&head, &expr.label(), None);
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 tokio::task::spawn_blocking(move || {
@@ -360,7 +357,7 @@ impl App {
             Step::Desktop => {
                 ensure!(
                     live.template.automatic && !live.template.preview_only,
-                    "Automatik ist aus."
+                    "Auto is off."
                 );
                 live.cache = None;
                 live.prior = None;
@@ -373,7 +370,7 @@ impl App {
             Step::Rename(rename) => {
                 ensure!(
                     live.template.automatic && !live.template.preview_only && live.early.is_none(),
-                    "Umbenennen erst nach dem vollständigen Auftrag."
+                    "Finish the request before renaming."
                 );
                 let result = rename.run()?;
                 self.step_done(result, origin);
@@ -384,12 +381,12 @@ impl App {
                     live.template.automatic
                         && !live.template.preview_only
                         && self.panel.mode == ui::AUTO,
-                    "Tab-Wechsel ist nur in der Automatik möglich."
+                    "Tab switching requires Auto."
                 );
                 let target = Target::foreground()?;
                 ensure!(
                     live.target.is_some_and(|t| t.same_window(target)),
-                    "Browserfenster gewechselt."
+                    "Browser window changed."
                 );
                 live.cache = None;
                 live.prior = None;
@@ -404,12 +401,12 @@ impl App {
                     live.template.automatic
                         && !live.template.preview_only
                         && self.panel.mode == ui::AUTO,
-                    "Browse braucht Automatik."
+                    "Browse requires Auto."
                 );
                 live.cache = None;
                 live.prior = None;
                 self.panel
-                    .live("OpenCode Browse", "Arbeite im Hintergrund …", None);
+                    .live("OpenCode Browse", "Working in the background …", None);
                 let (mut tx, rx) = tokio::sync::oneshot::channel();
                 plan.browse = Some(rx);
                 tokio::spawn(async move {
@@ -424,10 +421,10 @@ impl App {
             Step::Search(site, query) => {
                 ensure!(
                     !live.template.preview_only && self.panel.mode == ui::AUTO,
-                    "Suche nur in der Automatik."
+                    "Search requires Auto."
                 );
                 self.panel
-                    .live(&head, &format!("Suche auf {} …", site.name()), None);
+                    .live(&head, &format!("Searching {} …", site.name()), None);
                 site.search(&query)?;
                 live.cache = None;
                 live.prior = None;
@@ -441,10 +438,13 @@ impl App {
             Step::Website(site) => {
                 ensure!(
                     !live.template.preview_only && self.panel.mode == ui::AUTO,
-                    "Öffnen ist nur in der Automatik möglich."
+                    "Opening a site requires Auto."
                 );
-                self.panel
-                    .live(&head, &format!("Öffne {} im Browser …", site.name()), None);
+                self.panel.live(
+                    &head,
+                    &format!("Opening {} in the browser …", site.name()),
+                    None,
+                );
                 live.cache = None;
                 live.prior = None;
                 if let Some(native) = site.native()
@@ -464,7 +464,7 @@ impl App {
             Step::Switch(name) => {
                 self.panel.live(
                     &head,
-                    &format!("Wechsle zu {} …", flow::display(&name)),
+                    &format!("Switching to {} …", flow::display(&name)),
                     None,
                 );
                 live.cache = None;
@@ -478,19 +478,15 @@ impl App {
                         .and_then(|t| opendive::apps::process_of(t.hwnd))
                         .as_deref()
                         == Some("notepad"),
-                    "Eine Modellantwort kann nur in den Windows-Editor übernommen werden."
+                    "Model replies can only be inserted into Notepad."
                 );
-                flow::insert(
-                    plan.answer
-                        .as_deref()
-                        .context("Keine Antwort zum Einfügen.")?,
-                )?
+                flow::insert(plan.answer.as_deref().context("No answer to insert.")?)?
             }
         };
         let current = Target::foreground()
             .ok()
             .filter(|t| live.target.is_some_and(|old| old.same_window(*t)))
-            .context("Nenne die App zuerst, zum Beispiel „Öffne den Editor“.")?;
+            .context("Name the app first. Try “Open Notepad”.")?;
         live.target = Some(current);
         let mut task = live.template.clone();
         task.continue_after &= plan.total == 1 && !plan.reading;
@@ -510,7 +506,7 @@ impl App {
         if task.model.is_some() {
             ensure!(
                 live.requests < 6,
-                "Modell-Limit für diese Sprachsitzung erreicht."
+                "Model limit reached for this voice session."
             );
             live.requests += 1;
         }
@@ -540,7 +536,7 @@ impl App {
             };
             let speech = if let Some((text, started)) = queued {
                 if started.elapsed() > Duration::from_secs(12) {
-                    self.finish("Folgeauftrag abgelaufen. Bitte wiederholen.");
+                    self.finish("Follow-up expired. Please repeat.");
                     continue;
                 }
                 Speech::Final(text, started)
@@ -549,7 +545,7 @@ impl App {
                     Ok(event) => event,
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(_) if live.typed => break,
-                    Err(_) => bail!("Spracherkennung beendet."),
+                    Err(_) => bail!("Speech recognition stopped."),
                 }
             };
             match speech {
@@ -563,7 +559,7 @@ impl App {
                                 Target::foreground().is_ok_and(|t| live
                                     .target
                                     .is_some_and(|origin| origin.same_window(t))),
-                                "Fenster beim Start gewechselt. Drücke F8 im Zielfenster."
+                                "Window changed. Press F8 in the target window."
                             );
                         }
                         live.target = live.target.filter(|t| {
@@ -572,11 +568,11 @@ impl App {
                     }
                     live.ready = true;
                     self.panel.live(
-                        "Hört zu",
+                        "Listening",
                         if live.target.is_none() {
-                            "Sag zum Beispiel „Öffne YouTube“ oder „Zeichne einen Stromkreis“."
+                            "Try “Open Notepad” or “Draw a circuit”."
                         } else {
-                            "Sag mir, was ich tun soll."
+                            "What would you like to do?"
                         },
                         None,
                     );
@@ -585,9 +581,9 @@ impl App {
                     if let Some(text) = live.speaking.take() {
                         self.panel.live(
                             if ok {
-                                "Antwort  ·  Hört zu"
+                                "Answer  ·  Listening"
                             } else {
-                                "Stimme nicht verfügbar  ·  Hört zu"
+                                "Voice unavailable  ·  Listening"
                             },
                             &text,
                             None,
@@ -596,7 +592,7 @@ impl App {
                 }
                 Speech::Final(..) | Speech::Partial(..) if live.speaking.is_some() => (),
                 Speech::Skipped(started) => {
-                    let info = "Kein aktueller Sprachbefehl erkannt. Bitte wiederholen.";
+                    let info = "No recent command detected. Please repeat.";
                     if live.early.as_ref().is_some_and(|e| e.started == started) {
                         live.early = None;
                         self.finish(info);
@@ -607,7 +603,7 @@ impl App {
                         && self.sketch.is_none()
                     {
                         live.cache = None;
-                        self.panel.live("Hört zu", info, None);
+                        self.panel.live("Listening", info, None);
                     }
                 }
                 Speech::End(reason) => {
@@ -639,9 +635,9 @@ impl App {
                         }
                         self.panel.live(
                             if self.panel.nano {
-                                "Vorläufig · Hört zu"
+                                "Preview · Listening"
                             } else {
-                                "Hört zu"
+                                "Listening"
                             },
                             &text,
                             None,
@@ -650,7 +646,7 @@ impl App {
                 }
                 Speech::Final(text, started) => match live::command(&text) {
                     Command::Stop => {
-                        self.reset("Mikrofon aus.");
+                        self.reset("Mic off.");
                         return Ok(());
                     }
                     Command::Cancel => {
@@ -658,15 +654,13 @@ impl App {
                         live.early = None;
                         self.panel.hide_drawing();
                         self.last_sketch = None;
-                        self.finish("Abgebrochen. Was möchtest du stattdessen tun?");
+                        self.finish("Canceled. What would you like to do instead?");
                     }
                     // There is no pending permission to grant. Never let a
                     // stray confirmation become a new desktop instruction.
                     Command::Confirm => (),
                     Command::Submit(_) if live::crosses_focus_change(started, live.changed_at) => {
-                        self.finish(
-                            "Das Fenster hat während der Eingabe gewechselt. Bitte wiederholen.",
-                        );
+                        self.finish("Window changed during input. Please repeat.");
                     }
                     Command::Submit(mut instruction) => {
                         self.panel.hide_drawing();
@@ -716,9 +710,9 @@ impl App {
                             } else {
                                 self.panel.live(
                                     if live.typed {
-                                        "Analyse"
+                                        "Analyzing"
                                     } else {
-                                        "Analyse · Hört zu"
+                                        "Analyzing · Listening"
                                     },
                                     &message,
                                     None,
@@ -755,7 +749,7 @@ impl App {
                             self.running = None;
                             self.settling = None;
                             self.panel.clear();
-                            self.panel.live("Zeichne …", &query, None);
+                            self.panel.live("Drawing …", &query, None);
                             let (mut tx, rx) = tokio::sync::oneshot::channel();
                             self.sketch = Some(rx);
                             tokio::spawn(async move {
@@ -767,7 +761,7 @@ impl App {
                                     tokio::select! {_=tx.closed()=>(),value=m.diagram(&http,&query,prior.as_ref())=>{let _=tx.send(value);}}
                                 } else {
                                     let _ = tx.send(Err(anyhow::anyhow!(
-                                        "Für eigene Diagramme brauche ich ein Chatmodell."
+                                        "Choose a chat model for custom diagrams."
                                     )));
                                 }
                             });
@@ -807,25 +801,25 @@ impl App {
                         {
                             if live.pending.len() < 3 {
                                 live.pending.push_back((text, started));
-                                self.panel.live(
-                                    "Auftrag läuft",
-                                    "Dein nächster Auftrag ist vorgemerkt.",
-                                    None,
-                                );
+                                self.panel
+                                    .live("Working", "Your next command is queued.", None);
                             } else {
-                                self.finish("Zu viele gleichzeitige Aufträge. Bitte wiederholen.");
+                                self.finish("Too many commands at once. Please repeat.");
                             }
                             continue;
                         }
                         if let Some(old) = live.target {
                             ensure!(
                                 old.same_window(Target::foreground()?),
-                                "Fenster gewechselt. Mikrofon aus."
+                                "Window changed. Mic off."
                             );
                         }
                         let follow_up = matches!(
                             text.as_str(),
-                            "klicke darauf"
+                            "click it"
+                                | "click that"
+                                | "open it"
+                                | "klicke darauf"
                                 | "klick darauf"
                                 | "klick drauf"
                                 | "klicke drauf"
@@ -833,7 +827,7 @@ impl App {
                         );
                         if follow_up {
                             let Some(label) = &live.prior else {
-                                self.finish("Nenne zuerst ein Ziel.");
+                                self.finish("Name a target first.");
                                 continue;
                             };
                             instruction = format!("Klicke auf {label}");
@@ -861,22 +855,22 @@ impl App {
                                     continue;
                                 }
                                 if queue.is_empty() {
-                                    self.finish("Bereits ausgeführt.");
+                                    self.finish("Already done.");
                                     continue;
                                 }
                             }
                             let mut planner = None;
                             if !continued && !follow_up && flow::needs_planning(&text, &queue) {
                                 let Some(model) = live.template.model.clone() else {
-                                    self.finish("Bitte zuerst „Wechsle zu …“ sagen oder ein Chatmodell wählen.");
+                                    self.finish("Say “Switch to …” first or select a chat model.");
                                     continue;
                                 };
                                 ensure!(
                                     live.requests < 6,
-                                    "Modell-Limit für diese Sprachsitzung erreicht."
+                                    "Model limit reached for this voice session."
                                 );
                                 live.requests += 1;
-                                self.panel.live("Plane den Ablauf …", &text, None);
+                                self.panel.live("Planning …", &text, None);
                                 let client = self.client.clone();
                                 let (mut tx, rx) = tokio::sync::oneshot::channel();
                                 tokio::spawn(async move {
@@ -897,9 +891,7 @@ impl App {
                         task.instruction = instruction;
                         if task.model.is_some() {
                             if live.requests >= 6 {
-                                self.reset(
-                                    "Sechs Sprachaufträge mit Modell erreicht. Mikrofon aus.",
-                                );
+                                self.reset("Six voice requests with a model reached. Mic off.");
                                 return Ok(());
                             }
                             live.requests += 1;
@@ -907,7 +899,7 @@ impl App {
                         let cache = live.cache.take();
                         self.running = None;
                         self.settling = None;
-                        self.panel.live("Verarbeite", &text, None);
+                        self.panel.live("Processing", &text, None);
                         self.running = Some(Session::start_cached(
                             current,
                             task,
@@ -941,10 +933,7 @@ impl App {
             p.forget();
         }
 
-        ensure!(
-            voice || !instruction.is_empty(),
-            "Gib zuerst einen Auftrag ein."
-        );
+        ensure!(voice || !instruction.is_empty(), "Enter a command first.");
         if voice {
             self.work = Default::default();
         } else {
@@ -961,15 +950,15 @@ impl App {
         let destination = if let Some(m) = &model {
             format!(
                 "{} · {}",
-                if p.text_only { "Text" } else { "Bild" },
+                if p.text_only { "Text" } else { "Image" },
                 m.destination()
             )
         } else if voice {
-            "Mikrofon · Lokal".into()
+            "Voice · Local".into()
         } else if p.embed {
-            "Text · lokales Ollama".into()
+            "Text · Local Ollama".into()
         } else {
-            "Lokal".into()
+            "Local".into()
         };
         let hotkey = unsafe {
             // Some window managers reserve Escape. The timer also checks
@@ -983,7 +972,7 @@ impl App {
             ) != 0;
             ensure!(
                 SetTimer(p.main, 1, 16, None) != 0,
-                "Sitzung konnte nicht starten."
+                "Could not start session."
             );
             ok
         };
@@ -1023,11 +1012,7 @@ impl App {
             if auto {
                 // Activation across input queues can complete asynchronously.
                 // Keep the command armed until the selected window is confirmed.
-                p.live(
-                    "Fensterwechsel",
-                    "Warte auf das ausgewählte Fenster …",
-                    None,
-                );
+                p.live("Switch windows", "Waiting for the selected window …", None);
                 return Ok(());
             }
         } else {
@@ -1044,9 +1029,9 @@ impl App {
             );
         }
         let instruction = if hotkey {
-            "App fokussieren · Strg + Alt + Leertaste"
+            "Focus app · Ctrl + Alt + Space"
         } else {
-            "Zuerst die gewünschte App fokussieren"
+            "Focus the app you want to use"
         };
         p.pick(&format!("{destination}    /    {instruction}"))
     }
@@ -1065,7 +1050,7 @@ impl App {
             let current = Target::foreground()?;
             ensure!(
                 expected.is_none_or(|selected| selected.same_window(current)),
-                "Ziel gewechselt. Bitte das Fenster erneut auswählen."
+                "Target changed. Select the window again."
             );
             Some(current)
         };
@@ -1079,18 +1064,18 @@ impl App {
             template.voice = false;
             template.instruction.clear();
             self.panel.live(
-                if typed { "Auftrag" } else { "Sprachsteuerung" },
+                if typed { "Command" } else { "Voice control" },
                 if typed {
-                    "Verarbeite …"
+                    "Processing …"
                 } else {
-                    "Mikrofon wird gestartet …"
+                    "Starting microphone …"
                 },
                 None,
             );
             #[cfg(feature = "desktop-test")]
             ensure!(
                 template.model.is_none() && !template.preview_only && auto,
-                "Test nur mit Windows lokal und Automatik."
+                "Test requires Windows only and Auto."
             );
             self.live = Some(Live {
                 #[cfg(not(feature = "desktop-test"))]
@@ -1121,12 +1106,12 @@ impl App {
             return Ok(());
         }
         self.panel.hint(
-            "Suche im gewählten Fenster …",
-            "Maus bewegen zum Abbrechen.",
+            "Searching the selected window …",
+            "Move the pointer to cancel.",
             None,
         );
         self.running = Some(Session::start(
-            target.context("Fenster fehlt.")?,
+            target.context("Window unavailable.")?,
             task,
             self.client.clone(),
             self.panel.main as isize,
@@ -1159,17 +1144,17 @@ impl App {
             unsafe {
                 ensure!(
                     SetTimer(self.panel.main, 1, 25, None) != 0,
-                    "Websuche nicht verfügbar."
+                    "Web search unavailable."
                 );
                 RegisterHotKey(self.panel.main, STOP, MOD_NOREPEAT, VK_ESCAPE as u32);
             }
             if display.is_some() {
                 self.panel.hide()
             } else {
-                self.panel.status("Suche mit DuckDuckGo …");
+                self.panel.status("Searching DuckDuckGo …");
             }
         } else if display.is_none() {
-            self.panel.live("Suche mit DuckDuckGo …", &q, None);
+            self.panel.live("Searching DuckDuckGo …", &q, None);
         }
         let http = self.client.clone();
         let (mut tx, rx) = tokio::sync::oneshot::channel();
@@ -1201,7 +1186,7 @@ impl App {
             || self.background.is_some())
             && unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0
         {
-            self.reset("Abgebrochen.");
+            self.reset("Canceled.");
             return Ok(());
         }
         if let Some((task, since)) = &self.armed
@@ -1216,7 +1201,7 @@ impl App {
             }
             ensure!(
                 since.elapsed() < Duration::from_secs(2),
-                "Windows konnte das ausgewählte Fenster nicht aktivieren. Aktiviere es und drücke F8."
+                "Windows could not activate the selected window. Focus it and press F8."
             );
             return Ok(());
         }
@@ -1227,7 +1212,7 @@ impl App {
                 Ok(Ok(reply)) => Some(reply),
                 Err(TryRecvError::Empty) => None,
                 Ok(Err(err)) if display => Some(err.to_string()),
-                _ => Some("Abfrage fehlgeschlagen. Bitte erneut versuchen.".into()),
+                _ => Some("Query failed. Please try again.".into()),
             };
             if let Some(reply) = response {
                 self.background = None;
@@ -1235,9 +1220,9 @@ impl App {
                 if self.live.as_ref().is_some_and(|l| !l.typed) {
                     self.panel.live(
                         if display {
-                            "Bildschirm · Hört zu"
+                            "Screen · Listening"
                         } else {
-                            "Webantwort · Hört zu"
+                            "Web answer · Listening"
                         },
                         &reply,
                         None,
@@ -1269,10 +1254,10 @@ impl App {
                         let message = next
                             .and_then(|t| opendive::apps::process_of(t.hwnd))
                             .map_or_else(
-                                || "Nenne die App, mit der wir arbeiten.".to_string(),
-                                |n| format!("{} ist aktiv.", flow::display(&n)),
+                                || "Name the app you want to use.".to_string(),
+                                |n| format!("{} is active.", flow::display(&n)),
                             );
-                        self.panel.live("Hört zu", &message, None);
+                        self.panel.live("Listening", &message, None);
                     }
                 }
             } else if (live.ready || self.panel.mode != ui::AUTO)
@@ -1281,7 +1266,7 @@ impl App {
             {
                 ensure!(
                     Target::foreground().is_ok_and(|t| source.same_window(t)),
-                    "Fenster gewechselt. Mikrofon aus."
+                    "Window changed. Mic off."
                 );
             }
             self.listen()?;
@@ -1302,9 +1287,9 @@ impl App {
                 {
                     self.panel.live(
                         if live.typed {
-                            "Analyse"
+                            "Analyzing"
                         } else {
-                            "Analyse · Hört zu"
+                            "Analyzing · Listening"
                         },
                         &message,
                         None,
@@ -1320,7 +1305,7 @@ impl App {
             .as_ref()
             .is_some_and(|(_, time)| time.elapsed() > Duration::from_secs(60))
         {
-            bail!("Fensterwahl abgelaufen.");
+            bail!("Window selection expired.");
         }
         let Some(s) = &mut self.running else {
             return Ok(());
@@ -1355,7 +1340,7 @@ impl App {
                         }
                     }
                 } else {
-                    self.finish("Markierung entfernt.");
+                    self.finish("Highlight removed.");
                 }
                 return Ok(());
             }
@@ -1419,11 +1404,10 @@ impl App {
                         && self.live.as_ref().is_some_and(|l| l.flow.is_some())
                         && self.panel.mode == ui::AUTO)
                     {
-                        self.finish("Aktion nicht eindeutig geprüft. Nichts ausgeführt.");
+                        self.finish("Could not verify the action. Nothing was executed.");
                         return Ok(());
                     }
-                    self.panel
-                        .live("Automatik", &preview.action.describe(), None);
+                    self.panel.live("Auto", &preview.action.describe(), None);
                     s.review = Some(preview);
                     s.approve()?;
                     return Ok(());
@@ -1458,7 +1442,7 @@ impl App {
                             let opendive::intent::Intent::Label { guide: true, .. } =
                                 opendive::intent::parse(&s.task.instruction)
                             else {
-                                self.finish("Ziel nur ungefähr erkannt. Die weiteren Schritte wurden angehalten.");
+                                self.finish("Uncertain target. Remaining steps paused.");
                                 return Ok(());
                             };
                             let origin = s.origin;
@@ -1474,42 +1458,42 @@ impl App {
                         .unwrap_or(detail);
                     self.panel.live(
                         if privacy::active() && s.task.model.is_some() {
-                            "Möglicher Treffer · Zum Ausblenden klicken"
+                            "Possible match · Click to hide"
                         } else {
-                            "Markiert · Zum Ausblenden klicken"
+                            "Highlighted · Click to hide"
                         },
                         &transcript,
                         preview.point,
                     );
                 } else {
-                    let head = format!("Klicken zum Ausblenden   ·   {}", preview.timing);
+                    let head = format!("Click to hide   ·   {}", preview.timing);
                     self.panel.hint(&head, &detail, preview.point);
                 }
                 s.review = Some(preview);
             }
             Event::Write(i, ack) => {
                 s.guard()?;
-                let prev = s.review.as_ref().context("Vorschau fehlt.")?;
+                let prev = s.review.as_ref().context("No preview.")?;
                 let Action::Type { text } = &prev.action else {
-                    bail!("Keine Texteingabe freigegeben.")
+                    bail!("Text input was not approved.")
                 };
                 ensure!(
                     !s.task.preview_only
                         && prev.approval.is_none()
                         && s.written == i
                         && prev.point.is_none(),
-                    "Keine gültige Freigabe."
+                    "Invalid approval."
                 );
                 #[cfg(feature = "desktop-test")]
                 ensure!(
                     opendive::apps::process_of(s.target.hwnd).as_deref() == Some("notepad")
                         && text == "hallo welt",
-                    "Unerwartetes Testziel."
+                    "Unexpected test target."
                 );
                 if i == 0 && self.live.is_some() {
-                    self.panel.live("Schreibe …", text, None);
+                    self.panel.live("Typing …", text, None);
                 }
-                let unit = text.chars().nth(i).context("Ungültige Textposition.")?;
+                let unit = text.chars().nth(i).context("Invalid text position.")?;
                 s.target
                     .dispatch(&Action::Type { text: unit.into() }, None)?;
                 s.written += 1;
@@ -1530,11 +1514,11 @@ impl App {
                     ensure!(
                         opendive::apps::process_of(s.target.hwnd).as_deref() == Some("notepad")
                             && matches!(&action,Action::Type{text} if text=="hallo welt"),
-                        "Unerwartetes Testziel."
+                        "Unexpected test target."
                     );
                 }
                 if let Action::Type { text } = &action {
-                    ensure!(s.written == text.chars().count(), "Eingabe unvollständig.");
+                    ensure!(s.written == text.chars().count(), "Input incomplete.");
                     s.written = 0;
                 } else {
                     s.target.dispatch(&action, p)?;
@@ -1551,34 +1535,29 @@ impl App {
                     self.settling = Some(now);
                     s.deadline = now + Duration::from_secs(38);
                     if self.live.is_some() {
-                        self.panel.live("Weiter", "Prüfe das Fenster …", None);
+                        self.panel.live("Next", "Checking the window …", None);
                     } else {
-                        self.panel.hint(
-                            "Nächster Schritt  ·  Esc zum Stoppen",
-                            "Prüfe das Fenster …",
-                            None,
-                        );
+                        self.panel
+                            .hint("Next step  ·  Esc to stop", "Checking the window …", None);
                     }
                 } else {
                     let count = s.count;
                     if self.live.as_ref().is_some_and(|l| l.flow.is_some()) {
                         let result = match &action {
-                            Action::Type { text } => format!("Text geprüft · „{text}“"),
+                            Action::Type { text } => format!("Verified text · “{text}”"),
                             Action::Click { .. } => {
                                 match opendive::media::Playback::parse(&s.task.instruction) {
                                     Some(opendive::media::Playback::Pause) => {
-                                        "Pause gedrückt.".into()
+                                        "Pressed Pause.".into()
                                     }
-                                    Some(opendive::media::Playback::Play) => {
-                                        "Wiedergabe gedrückt.".into()
-                                    }
-                                    None => "Klick ausgeführt.".into(),
+                                    Some(opendive::media::Playback::Play) => "Pressed Play.".into(),
+                                    None => "Clicked.".into(),
                                 }
                             }
                             Action::Scroll { steps, .. } => if *steps > 0 {
-                                "Mausrad nach oben gesendet."
+                                "Scrolled up."
                             } else {
-                                "Mausrad nach unten gesendet."
+                                "Scrolled down."
                             }
                             .into(),
                             _ => unreachable!(),
@@ -1586,7 +1565,7 @@ impl App {
                         self.step_done(result, p.unwrap_or(cursor()?));
                     } else {
                         self.answer(&format!(
-                            "{count} Aktion(en) gesendet. Prüfe das Ergebnis in deiner App."
+                            "Sent {count} action(s). Check the result in your app."
                         ));
                     }
                 }
@@ -1594,7 +1573,7 @@ impl App {
             Event::Completed(text) => {
                 ensure!(
                     s.target.same_window(Target::foreground()?) && cursor()? == s.origin,
-                    "Fenster oder Mausposition geändert."
+                    "Window or pointer position changed."
                 );
                 let origin = s.origin;
                 self.step_done(text.into(), origin);
@@ -1608,7 +1587,7 @@ impl App {
         match msg.message {
             ui::PICK if self.live.is_some() => {
                 let target = self.live.as_ref().and_then(|l| l.target);
-                self.reset("Mikrofon aus.");
+                self.reset("Mic off.");
                 if msg.wParam == 2 {
                     self.panel.quick = target;
                     self.panel.refresh();
@@ -1619,7 +1598,7 @@ impl App {
                 if msg.wParam == 1 {
                     self.start(None)?;
                 } else {
-                    self.reset("Fensterwahl abgebrochen.");
+                    self.reset("Window selection canceled.");
                 }
             }
             ui::CONTROL
@@ -1635,7 +1614,7 @@ impl App {
                         let q = self.panel.instruction();
                         if q.is_empty() {
                             self.panel
-                                .status("Suchbegriff eingeben und auf die Lupe klicken.");
+                                .status("Enter a query and click the search icon.");
                             unsafe {
                                 SetFocus(self.panel.field(ui::EDIT));
                             }
@@ -1649,6 +1628,7 @@ impl App {
                     | ui::ASR
                     | ui::REPLIES
                     | ui::FOLLOW
+                    | ui::LOAD_GGUF
                     | ui::PROVIDER
                     | ui::FORMAT
                     | ui::GUIDE..=ui::ACT
@@ -1680,7 +1660,7 @@ impl App {
                         || self.running.is_some()
                         || self.background.is_some()
                     {
-                        self.reset("Gestoppt. Mikrofon aus.");
+                        self.reset("Stopped. Mic off.");
                     } else {
                         self.panel.quick = Target::foreground().ok();
                         self.arm(true)?;
@@ -1688,13 +1668,13 @@ impl App {
                 }
                 SUMMON => {
                     let selected = Target::foreground().ok();
-                    self.reset("Bereit für einen neuen Auftrag.");
+                    self.reset("Ready for your next command.");
                     self.panel.quick = selected;
                     self.panel.refresh();
                     self.panel.summon();
                 }
                 START => self.start(None)?,
-                STOP => self.reset("Gestoppt. Keine Aktion ausstehend."),
+                STOP => self.reset("Stopped. No actions pending."),
                 _ => {}
             },
             WM_TIMER if msg.hwnd == self.panel.main && msg.wParam == ui::FORGET => {
@@ -1762,7 +1742,7 @@ fn app(local: Option<String>) -> Result<()> {
     #[cfg(feature = "desktop-test")]
     {
         unsafe {
-            SetWindowTextW(app.panel.main, w!("OpenDive Praxistest"));
+            SetWindowTextW(app.panel.main, w!("OpenDive live test"));
         }
         app.panel.speak = false;
     }
@@ -1818,7 +1798,7 @@ fn app(local: Option<String>) -> Result<()> {
         app.reset("Cancelled before capture");
         app.panel.mode = ui::AUTO;
         app.panel.refresh();
-        ensure!(!app.panel.embed, "Automatik darf nicht nur markieren");
+        ensure!(!app.panel.embed, "Auto should act on the target");
         app.panel.choose(0);
         app.panel.options(ui::GUIDE);
         unsafe {

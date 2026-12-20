@@ -28,7 +28,7 @@ impl Settings {
     fn parse(bytes: &[u8]) -> Result<Self> {
         let mut settings: Self =
             serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
-                .context("Ungültige JSON-Einstellungen")?;
+                .context("Invalid JSON settings")?;
         ensure!(
             (5..=60).contains(&settings.answer_seconds),
             "answer_seconds: 5–60"
@@ -37,10 +37,7 @@ impl Settings {
             (30..=600).contains(&settings.voice_idle_seconds),
             "voice_idle_seconds: 30–600"
         );
-        ensure!(
-            settings.guide_labels.len() <= 128,
-            "Maximal 128 Beschriftungen"
-        );
+        ensure!(settings.guide_labels.len() <= 128, "At most 128 labels");
         for (alias, label) in std::mem::take(&mut settings.guide_labels) {
             let key = crate::voice::clean(&alias);
             ensure!(
@@ -49,14 +46,14 @@ impl Settings {
                     && alias.len() <= 120
                     && label.len() <= 180
                     && !label.chars().any(char::is_control),
-                "Ungültige Beschriftung"
+                "Invalid label"
             );
             ensure!(
                 settings
                     .guide_labels
                     .insert(key, label.trim().to_owned())
                     .is_none(),
-                "Doppelte Beschriftung"
+                "Duplicate label"
             );
         }
         Ok(settings)
@@ -79,13 +76,10 @@ pub fn load() -> Result<()> {
         let path = PathBuf::from(file);
         ensure!(
             crate::privacy::local_path(&path) && path.is_file() && path.metadata()?.len() <= 65536,
-            "OPENDIVE_CONFIG muss eine lokale JSON-Datei bis 64 KiB sein."
+            "OPENDIVE_CONFIG must be a local JSON file up to 64 KiB."
         );
         let settings = Settings::parse(&std::fs::read(path)?)?;
-        ensure!(
-            SETTINGS.set(settings).is_ok(),
-            "Einstellungen bereits geladen"
-        );
+        ensure!(SETTINGS.set(settings).is_ok(), "Settings already loaded");
     }
     Ok(())
 }

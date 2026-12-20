@@ -4,7 +4,8 @@ param([switch]$RuntimeOnly)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $base = Join-Path $PSScriptRoot 'speech'
-if (!$RuntimeOnly -and !(Test-Path -LiteralPath (Join-Path $base 'vosk-model-small-de-0.15') -PathType Container)) {
+if (!$RuntimeOnly -and !(Test-Path -LiteralPath (Join-Path $base 'vosk-model-small-de-0.15') -PathType Container) -and
+    !(Test-Path -LiteralPath (Join-Path $base 'vosk-model-small-en-us-0.15') -PathType Container)) {
     throw 'Install the streaming speech pack with Get-Speech.ps1 first.'
 }
 $pack = if ($RuntimeOnly) { 'runtime' } else { 'full' }

@@ -128,19 +128,19 @@ impl Expression {
             '-' => ("minusButton", a - b),
             '*' => ("multiplyButton", a * b),
             '/' => {
-                ensure!(self.b != 0, "Division durch null ist nicht definiert.");
+                ensure!(self.b != 0, "Division by zero is undefined.");
                 ("divideButton", a / b)
             }
-            _ => bail!("Unbekannte Rechenart."),
+            _ => bail!("Unknown operation."),
         };
         let guard = || -> Result<()> {
             ensure!(
                 !cancel.is_closed() && cursor()? == origin,
-                "Berechnung abgebrochen."
+                "Calculation canceled."
             );
             ensure!(
                 Target::foreground().is_ok_and(|t| t.same_window(target)),
-                "Rechner nicht mehr aktiv."
+                "Calculator no longer active."
             );
             Ok(())
         };
@@ -149,7 +149,7 @@ impl Expression {
             apps::candidates("calculator")
                 .iter()
                 .any(|w| w.hwnd == target.hwnd && target.owns_process(w.pid)),
-            "Kein Windows-Rechner."
+            "Not Windows Calculator."
         );
         let lookup = Lookup::new()?;
         unsafe {
@@ -160,10 +160,10 @@ impl Expression {
                     api.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(id))?;
                 let el = root
                     .FindFirst(TreeScope_Descendants, &cond)
-                    .with_context(|| format!("Rechner im Standardmodus öffnen ({id})."))?;
+                    .with_context(|| format!("Open Calculator in Standard mode ({id})."))?;
                 ensure!(
                     !el.CurrentIsOffscreen()?.as_bool() && el.CurrentIsEnabled()?.as_bool(),
-                    "Taste nicht verfügbar."
+                    "Key unavailable."
                 );
                 Ok(el)
             };
@@ -210,7 +210,7 @@ impl Expression {
                 }
                 std::thread::sleep(Duration::from_millis(45));
             }
-            bail!("Konnte das Ergebnis im Rechner nicht bestätigen.")
+            bail!("Could not verify the Calculator result.")
         }
     }
 }

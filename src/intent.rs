@@ -12,26 +12,37 @@ pub enum Intent<'a> {
     },
 }
 
+pub(crate) fn negated_english(raw: &str) -> bool {
+    let words = clean(raw);
+    words
+        .split_whitespace()
+        .any(|w| matches!(w, "not" | "dont" | "never" | "without"))
+        || format!(" {words} ").contains(" don t ")
+}
+
 pub fn negated(raw: &str) -> bool {
-    clean(raw).split_whitespace().any(|w| {
-        matches!(
-            w,
-            "nicht"
-                | "nie"
-                | "niemals"
-                | "kein"
-                | "keine"
-                | "keinen"
-                | "keinem"
-                | "keiner"
-                | "ohne"
-        )
-    })
+    negated_english(raw)
+        || clean(raw).split_whitespace().any(|w| {
+            matches!(
+                w,
+                "nicht"
+                    | "nie"
+                    | "niemals"
+                    | "kein"
+                    | "keine"
+                    | "keinen"
+                    | "keinem"
+                    | "keiner"
+                    | "ohne"
+            )
+        })
 }
 
 pub fn scroll(raw: &str) -> Option<i8> {
     let s = clean(raw);
     let s = s
+        .trim_start_matches("please ")
+        .trim_start_matches("can you ")
         .trim_start_matches("bitte ")
         .trim_start_matches("würdest du ")
         .trim_start_matches("kannst du ")
@@ -207,7 +218,7 @@ pub fn parse(input: &str) -> Intent<'_> {
 // This only ranks candidates. Execution requires independent proof and review.
 pub fn hint(query: &str, labels: &[Label]) -> Result<Option<usize>> {
     let query = clean(query);
-    ensure!(!query.is_empty(), "Bitte gib einen Suchbegriff ein.");
+    ensure!(!query.is_empty(), "Enter a search term.");
     let groups: &[&[&str]] = &[
         &[
             "einstellungen",
@@ -272,10 +283,7 @@ pub fn hint(query: &str, labels: &[Label]) -> Result<Option<usize>> {
             tied = true;
         }
     }
-    ensure!(
-        !tied,
-        "Mehrere Treffer. Gib die vollständige Beschriftung ein."
-    );
+    ensure!(!tied, "Multiple matches. Enter the full label.");
     Ok(best)
 }
 

@@ -128,6 +128,8 @@ pub(super) fn parse(text: &str, ongoing: bool) -> Option<Request> {
         .replace("you tube", "youtube")
         .replace("git hub", "github");
     let s = normalized
+        .trim_start_matches("please ")
+        .trim_start_matches("can you ")
         .trim_start_matches("bitte ")
         .trim_start_matches("kannst du ")
         .trim_start_matches("könntest du ")
@@ -138,6 +140,9 @@ pub(super) fn parse(text: &str, ongoing: bool) -> Option<Request> {
     if s.is_empty()
         || intent::negated(s)
         || [
+            "type ",
+            "write ",
+            "click ",
             "schreib ",
             "schreibe ",
             "tipp ",
@@ -155,24 +160,35 @@ pub(super) fn parse(text: &str, ongoing: bool) -> Option<Request> {
     }
     if ongoing {
         match s {
-            "zurück zur ersten aufgabe"
+            "export to excel" | "save as an excel workbook" => return Some(Request::Export),
+            "task one"
+            | "task 1"
+            | "zurück zur ersten aufgabe"
             | "zurück zum ersten auftrag"
             | "aufgabe eins"
             | "aufgabe 1" => return Some(Request::Select(0)),
-            "zurück zur zweiten aufgabe"
+            "task two"
+            | "task 2"
+            | "zurück zur zweiten aufgabe"
             | "zurück zum zweiten auftrag"
             | "aufgabe zwei"
             | "aufgabe 2" => return Some(Request::Select(1)),
-            "analyse abbrechen" | "aufgabe abbrechen" | "stoppe die analyse" => {
+            "cancel analysis" | "analyse abbrechen" | "aufgabe abbrechen"
+            | "stoppe die analyse" => {
                 return Some(Request::Cancel);
             }
-            "mehr details"
+            "more details"
+            | "mehr details"
             | "zeig mir die details"
             | "lies weiter"
             | "weiter im bericht"
             | "nächster abschnitt" => return Some(Request::Details),
-            "wo ist die tabelle" | "wo ist die datei" => return Some(Request::File),
-            "wie weit bist du"
+            "where is the file" | "wo ist die tabelle" | "wo ist die datei" => {
+                return Some(Request::File);
+            }
+            "what did you find"
+            | "show the result"
+            | "wie weit bist du"
             | "was hast du bisher"
             | "was hast du bisher gemacht"
             | "was hast du gemacht"
@@ -184,6 +200,9 @@ pub(super) fn parse(text: &str, ongoing: bool) -> Option<Request> {
             _ => (),
         }
         if [
+            "add this window",
+            "include this page",
+            "add this page",
             "nimm diese seite dazu",
             "nimm dieses fenster dazu",
             "nimm diesen tab dazu",
@@ -202,6 +221,11 @@ pub(super) fn parse(text: &str, ongoing: bool) -> Option<Request> {
         }
     }
     let analysis = [
+        "analyze ",
+        "analyse ",
+        "summarize ",
+        "compare ",
+        "describe ",
         "analysiere ",
         "analysier ",
         "vergleicht ",
@@ -223,6 +247,12 @@ pub(super) fn parse(text: &str, ongoing: bool) -> Option<Request> {
         || s.contains(" zusammenfassen");
     let s1 = s.replace(" im hintergrund", "");
     let current = [
+        "this window",
+        "the active window",
+        "this page",
+        "this tab",
+        "this document",
+        "this table",
         "diese seite",
         "dieser seite",
         "die seite",

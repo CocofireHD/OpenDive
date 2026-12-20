@@ -1155,7 +1155,7 @@ fn replay(files: &[String]) -> Result<()> {
     ensure!(!files.is_empty(), "Expected 16 kHz mono s16le PCM file(s)");
     let t = Instant::now();
     let mut decoder = Decoder::new()?;
-    println!("Loaded German decoder in {:?}", t.elapsed());
+    println!("Loaded speech decoder in {:?}", t.elapsed());
     for name in files {
         decoder.reset();
         let bytes = std::fs::read(name)?;

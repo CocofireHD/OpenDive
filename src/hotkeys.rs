@@ -19,11 +19,11 @@ impl Binding {
     }
     pub fn caption(self, letter: char) -> String {
         match self {
-            Self::Primary => format!("Strg + Alt + {letter}"),
-            Self::Alternate => format!("Strg + Alt + Umschalt + {letter}"),
-            Self::Busy => "Tasten belegt".into(),
-            Self::Denied => "Nur im App-Fenster".into(),
-            Self::Unavailable(n) => format!("Windows-Fehler {n}"),
+            Self::Primary => format!("Ctrl + Alt + {letter}"),
+            Self::Alternate => format!("Ctrl + Alt + Shift + {letter}"),
+            Self::Busy => "Shortcut in use".into(),
+            Self::Denied => "In-app only".into(),
+            Self::Unavailable(n) => format!("Windows error {n}"),
         }
     }
 }

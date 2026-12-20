@@ -44,19 +44,53 @@ pub const REPLIES: usize = 217;
 pub const ASR: usize = 220;
 pub const ENGINE: usize = 221;
 pub const SEARCH: usize = 222;
+pub const LOAD_GGUF: usize = 223;
 pub const AUTO: usize = 218;
 const W: i32 = 552;
 const H: i32 = 188;
 const COMPACT: i32 = 60;
 const LIVE_W: i32 = 444;
-const BG: u32 = 0x181818;
-const FIELD: u32 = 0x252525;
-const INK: u32 = 0xfafafa;
-const MUTE: u32 = 0xb3b3b3;
-const MINT: u32 = 0xf8f8f8;
-const DIM: u32 = 0x393939;
-const ACCENT: u32 = 0xffc28c;
+const BG: u32 = 0x201610;
+const FIELD: u32 = 0x32251c;
+const INK: u32 = 0xfff9f4;
+const MUTE: u32 = 0xd3c0ae;
+const MINT: u32 = 0xffde71;
+const DIM: u32 = 0x4c3a2a;
+const ACCENT: u32 = 0xffd26b;
 const MID: u32 = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
+
+fn choose_file(owner: HWND) -> Result<Option<std::path::PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    crate::full_asr::runtime()?;
+    let mut file = vec![0u16; 32768];
+    let filter = wide("Local GGUF models\0*.gguf\0");
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: filter.as_ptr(),
+        lpstrTitle: w!("Load a local text model for this session"),
+        lpstrFile: file.as_mut_ptr(),
+        nMaxFile: file.len() as u32,
+        Flags: OFN_EXPLORER
+            | OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR
+            | OFN_HIDEREADONLY
+            | OFN_DONTADDTORECENT
+            | OFN_NONETWORKBUTTON,
+        ..Default::default()
+    };
+    // SAFETY: all pointers are backed by live UTF-16 buffers during the modal call.
+    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
+        let code = unsafe { CommDlgExtendedError() };
+        ensure!(code == 0, "File picker failed ({code}).");
+        return Ok(None);
+    }
+    let len = file.iter().position(|&x| x == 0).unwrap_or(file.len());
+    let path = std::ffi::OsString::from_wide(&file[..len]);
+    crate::privacy::selected_file(std::path::Path::new(&path)).map(Some)
+}
 
 fn has_key(choice: usize) -> bool {
     choice > 0 && (PROVIDERS[choice - 1].key().is_some() || choice == PROVIDERS.len())
@@ -73,6 +107,10 @@ fn extra(choice: usize, expanded: bool) -> i32 {
     }
 }
 fn px(n: i32) -> i32 {
+    #[cfg(test)]
+    if std::env::var("OPENDIVE_LAYOUT_SCALE").as_deref() == Ok("2") {
+        return n * 2;
+    }
     static DPI: OnceLock<i32> = OnceLock::new();
     let dpi = *DPI.get_or_init(|| unsafe { GetDpiForSystem() as i32 });
     (n * dpi + 48) / 96
@@ -188,7 +226,7 @@ fn waves(dc: HDC, x: i32, y: i32, level: u8, live: bool) {
         fill(
             dc,
             rect(x + i as i32 * 5, y - n / 2, 3, n),
-            if live { ACCENT } else { INK },
+            if i < 3 { ACCENT } else { 0xff985b },
             3,
         );
     }
@@ -204,18 +242,36 @@ fn draw_panel(h: HWND, dc: HDC) {
         fill(dc, rect(0, 0, W, COMPACT), FIELD, COMPACT);
         return;
     }
-    waves(dc, 21, 26, 0, false);
-    label(dc, rect(58, 8, 105, 34), "OpenDive", (17, 630, INK), MID);
+    // The window class owns the process-lifetime icon. Fall back on the waveform.
+    let mark = unsafe { GetClassLongPtrW(h, GCLP_HICON) } as HICON;
+    if mark.is_null() {
+        waves(dc, 21, 26, 0, false);
+    } else {
+        unsafe {
+            DrawIconEx(
+                dc,
+                px(16),
+                px(6),
+                mark,
+                px(40),
+                px(40),
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
+        }
+    }
+    label(dc, rect(59, 8, 105, 34), "OpenDive", (19, 650, INK), MID);
     if state & (8192 | 65536) != 0 && state & 1024 == 0 {
         label(
             dc,
             rect(174, 11, 220, 29),
             if state & 65536 != 0 {
-                "Mikrofon    F8"
+                "Voice    F8"
             } else if state & 16384 != 0 {
-                "Mikrofon   Strg + Alt + ⇧ + M"
+                "Voice   Ctrl + Alt + Shift + M"
             } else {
-                "Mikrofon   Strg + Alt + M"
+                "Voice   Ctrl + Alt + M"
             },
             muted,
             MID,
@@ -225,9 +281,9 @@ fn draw_panel(h: HWND, dc: HDC) {
             dc,
             rect(174, 11, 205, 29),
             if state & 32768 != 0 {
-                "Strg + Alt + ⇧ + D"
+                "Ctrl + Alt + Shift + D"
             } else {
-                "Strg + Alt + D"
+                "Ctrl + Alt + D"
             },
             muted,
             MID,
@@ -239,7 +295,7 @@ fn draw_panel(h: HWND, dc: HDC) {
             dc,
             rect(x, y, w, height),
             if focus == unsafe { GetDlgItem(h, id as i32) } {
-                0x665c54
+                ACCENT
             } else {
                 DIM
             },
@@ -257,14 +313,14 @@ fn draw_panel(h: HWND, dc: HDC) {
                 label(
                     dc,
                     rect(22, 213, 480, 22),
-                    "Basis-URL für Chat Completions",
+                    "Chat Completions base URL",
                     muted,
                     MID,
                 );
                 field(URL, 18, 240, 516, 37);
             }
             let y = if custom { 280 } else { 213 };
-            label(dc, rect(22, y, 210, 22), "Modell-ID", muted, MID);
+            label(dc, rect(22, y, 210, 22), "Model ID", muted, MID);
             field(MODEL, 18, y + 27, if key { 250 } else { 516 }, 37);
             if key {
                 let configured = PROVIDERS[choice - 1]
@@ -274,11 +330,11 @@ fn draw_panel(h: HWND, dc: HDC) {
                     dc,
                     rect(287, y, 247, 22),
                     if configured {
-                        "API-Key aus Umgebung"
+                        "API key from environment"
                     } else if custom {
-                        "API-Key (optional)"
+                        "API key (optional)"
                     } else {
-                        "API-Key für diese Sitzung"
+                        "API key for this session"
                     },
                     muted,
                     MID,
@@ -289,24 +345,34 @@ fn draw_panel(h: HWND, dc: HDC) {
             label(
                 dc,
                 rect(22, 172, 510, 24),
-                "„Öffne den Editor und schreibe Hallo Welt“",
-                (14, 500, INK),
+                "Try saying “Draw a circuit” and then “Open the switch”",
+                (15, 600, ACCENT),
                 MID,
             );
-            label(
-                dc,
-                rect(22, 200, 510, 21),
-                "Die Automatik führt eindeutige Aufträge direkt aus.",
-                muted,
-                MID,
-            );
-            label(
-                dc,
-                rect(22, 223, 510, 21),
-                "Bei unklaren Zielen stoppt der Auftrag. Mit Esc brichst du ihn ab.",
-                muted,
-                MID,
-            );
+            if crate::privacy::active() {
+                label(
+                    dc,
+                    rect(22, 203, 330, 38),
+                    "Local text model   ·   llama.cpp",
+                    (14, 500, MUTE),
+                    MID,
+                );
+            } else {
+                label(
+                    dc,
+                    rect(22, 200, 510, 21),
+                    "Auto acts on clear commands. Guide only highlights targets.",
+                    muted,
+                    MID,
+                );
+                label(
+                    dc,
+                    rect(22, 223, 510, 21),
+                    "Press Esc to stop and clear your session.",
+                    muted,
+                    MID,
+                );
+            }
         }
     }
 }
@@ -330,9 +396,9 @@ fn draw_button(d: &DRAWITEMSTRUCT, state: usize) {
     } else if id == VOICE && state & 512 == 0 {
         FIELD
     } else if id == VOICE {
-        INK
+        MINT
     } else if id == ARM {
-        0x444444
+        0x64452b
     } else if id == SETTINGS && state & 512 != 0 {
         FIELD
     } else if top || matches!(id, PROVIDER | ACT | ENGINE) {
@@ -340,7 +406,7 @@ fn draw_button(d: &DRAWITEMSTRUCT, state: usize) {
     } else {
         FIELD
     };
-    let fg = if bg == INK {
+    let fg = if bg == MINT {
         BG
     } else if control || matches!(id, PROVIDER | ACT | ENGINE) {
         INK
@@ -355,7 +421,9 @@ fn draw_button(d: &DRAWITEMSTRUCT, state: usize) {
         }
     }
     fill(dc, r, bg, round);
-    if top || control {
+    if id == LOAD_GGUF {
+        label(dc, r, "Load GGUF file…", (14, 600, ACCENT), MID | DT_CENTER);
+    } else if top || control {
         let glyph = match id {
             MINIMIZE => "\u{e921}",
             CLOSE => "\u{e8bb}",
@@ -439,11 +507,11 @@ unsafe extern "system" fn input_proc(
                     dc,
                     r,
                     if crate::privacy::active() {
-                        "Privat · Computer steuern"
+                        "Ask OpenDive   ·   Private"
                     } else {
-                        "Verbunden · Computer steuern"
+                        "Ask OpenDive   ·   Connected"
                     },
-                    (17, 400, 0xa6a6a6),
+                    (17, 400, MUTE),
                     MID,
                 );
                 if own {
@@ -597,7 +665,7 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: usize, lp: isize) 
                     let s = text(h);
                     let (head, body) = s.split_once('\n').unwrap_or((&s, ""));
                     let level = (GetPropW(h, w!("Level")) as usize).saturating_sub(1) as u8;
-                    fill(dc, r, 0x535353, 54);
+                    fill(dc, r, DIM, 54);
                     InflateRect(&mut r, -px(1), -px(1));
                     fill(dc, r, FIELD, 52);
                     waves(dc, 16, 29, level, true);
@@ -660,8 +728,8 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: usize, lp: isize) 
                     );
                     if GetWindowLongPtrW(h, GWLP_USERDATA) != 0 {
                         for (x, w, t, bg, fg) in [
-                            (16, 410, "Dieses Fenster verwenden", MINT, BG),
-                            (440, 144, "Abbrechen", FIELD, INK),
+                            (16, 410, "Use this window", MINT, BG),
+                            (440, 144, "Cancel", FIELD, INK),
                         ] {
                             let b = rect(x, 47, w, 41);
                             fill(dc, b, bg, 12);
@@ -733,6 +801,18 @@ impl Panel {
             let mut wc = WNDCLASSW {
                 lpfnWndProc: Some(panel_proc),
                 hInstance: module,
+                hIcon: {
+                    let bytes = include_bytes!("../site/opendive.png");
+                    CreateIconFromResourceEx(
+                        bytes.as_ptr(),
+                        bytes.len() as u32,
+                        1,
+                        0x30000,
+                        px(40),
+                        px(40),
+                        LR_DEFAULTCOLOR,
+                    )
+                },
                 hCursor: LoadCursorW(null_mut(), IDC_ARROW),
                 lpszClassName: w!("OpendivePanel"),
                 ..Default::default()
@@ -793,9 +873,9 @@ impl Panel {
             let button = |id, name: &str, r| {
                 child(w!("BUTTON"), name, id, WS_TABSTOP | BS_OWNERDRAW as u32, r)
             };
-            button(SETTINGS, "Einstellungen", rect(416, 8, 36, 36));
-            button(MINIMIZE, "Minimieren", rect(458, 8, 36, 36));
-            button(CLOSE, "Schließen", rect(500, 8, 36, 36));
+            button(SETTINGS, "Settings", rect(416, 8, 36, 36));
+            button(MINIMIZE, "Minimize", rect(458, 8, 36, 36));
+            button(CLOSE, "Close", rect(500, 8, 36, 36));
             let edit = child(
                 w!("EDIT"),
                 "",
@@ -809,17 +889,18 @@ impl Panel {
             button(
                 VOICE,
                 if cfg!(feature = "desktop-test") {
-                    "Sprachtest starten"
+                    "Start speech test"
                 } else {
-                    "Sprache starten"
+                    "Start listening"
                 },
                 rect(485, 62, 42, 42),
             );
-            button(ARM, "Auftrag senden", rect(436, 62, 42, 42));
-            button(PROVIDER, "Windows lokal", rect(18, 120, 174, 34));
-            button(ACT, "Steuern", rect(386, 120, 148, 34));
+            button(ARM, "Send command", rect(436, 62, 42, 42));
+            button(PROVIDER, "Windows only", rect(18, 120, 174, 34));
+            button(ACT, "Control", rect(386, 120, 148, 34));
+            button(LOAD_GGUF, "Load GGUF file…", rect(0, 0, 1, 1));
             button(ENGINE, "", rect(0, 0, 1, 1));
-            button(SEARCH, "Im Web suchen", rect(0, 0, 1, 1));
+            button(SEARCH, "Search the web", rect(0, 0, 1, 1));
             button(FORMAT, "", rect(0, 0, 1, 1));
             button(ASR, "", rect(0, 0, 1, 1));
             button(REPLIES, "", rect(0, 0, 1, 1));
@@ -928,7 +1009,7 @@ impl Panel {
             p.standby = p.private_weights.clone().map(crate::privacy::Standby::new);
             p.choose(0);
             if crate::privacy::active() {
-                SetWindowTextW(main, w!("OpenDive · Privat"));
+                SetWindowTextW(main, w!("OpenDive · Private"));
             }
             if visible {
                 ShowWindow(main, SW_SHOW);
@@ -1080,7 +1161,7 @@ impl Panel {
         if crate::privacy::active() {
             ensure!(
                 self.choice == 0 && !self.embed && self.text_only,
-                "Privatmodus benötigt lokale Textverarbeitung."
+                "Private mode requires local text processing."
             );
             return Ok(self.standby.clone().map(crate::model::Model::private));
         }
@@ -1127,40 +1208,72 @@ impl Panel {
             (selected > 0).then(|| selected as usize - 1)
         }
     }
+    fn local_name(&self) -> String {
+        match self
+            .private_weights
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+        {
+            Some(name)
+                if name.starts_with("sha256-")
+                    && std::env::var_os("OPENDIVE_GGUF").is_none()
+                    && name.len() == 71 =>
+            {
+                "Qwen3.5 · 2B".into()
+            }
+            Some(name) => name.into(),
+            None => "llama.cpp".into(),
+        }
+    }
+
     pub fn options(&mut self, id: usize) {
         match id {
             SETTINGS => self.expanded = !self.expanded,
             ENGINE if crate::privacy::active() => {
-                self.status("Privat · Websuche, externe Anbieter und Browse sind deaktiviert.");
+                self.status("Start with --connected to use online providers or search.");
                 return;
             }
-            PROVIDER if crate::privacy::active() => {
-                if self.private_weights.is_none() {
-                    self.status(
-                        "Privat · Windows lokal. Für KI OPENDIVE_GGUF und llama.cpp einrichten.",
-                    );
-                    return;
+            LOAD_GGUF | PROVIDER if crate::privacy::active() => {
+                let mut entries = vec!["Windows only", "Load GGUF file…"];
+                let model = self.local_name();
+                if self.private_weights.is_some() {
+                    entries.push(&model);
                 }
-                if let Some(i) = self.menu(
-                    id,
-                    &["Windows lokal", "llama.cpp · Privat"],
-                    usize::from(self.standby.is_some()),
-                ) {
-                    if i == 0 {
-                        self.standby = None;
-                    } else if self.standby.is_none() {
+                let current = if self.standby.is_some() { 2 } else { 0 };
+                let selected = if id == LOAD_GGUF {
+                    Some(1)
+                } else {
+                    self.menu(id, &entries, current)
+                };
+                match selected {
+                    Some(0) => self.standby = None,
+                    Some(1) => match choose_file(self.main) {
+                        Ok(Some(file)) => {
+                            self.private_weights = Some(file.clone());
+                            self.standby = Some(crate::privacy::Standby::new(file));
+                            self.preload();
+                        }
+                        Ok(None) => return,
+                        Err(err) => {
+                            self.status(&format!("{err:#}"));
+                            return;
+                        }
+                    },
+                    Some(2) if self.standby.is_none() => {
                         self.standby = self
                             .private_weights
                             .clone()
                             .map(crate::privacy::Standby::new);
                         self.preload();
                     }
+                    _ => return,
                 }
             }
             FORMAT if crate::privacy::active() => return,
             ENGINE => {
                 if crate::research::Mode::offline() {
-                    self.status("Websuche ist durch OPENDIVE_OFFLINE=1 deaktiviert.");
+                    self.status("OPENDIVE_OFFLINE=1 disables web search.");
                     return;
                 }
                 let modes = crate::research::Mode::ALL;
@@ -1172,17 +1285,17 @@ impl Panel {
                     self.research = modes[i];
                     self.refresh();
                     if self.research.save().is_err() {
-                        self.status("Nur für diese Sitzung geändert.");
+                        self.status("Changed for this session only.");
                     } else {
                         self.status(match self.research {
                             crate::research::Mode::Auto => {
-                                "Sachfragen mit DuckDuckGo nachschlagen. Antwort als Text."
+                                "Look up questions on DuckDuckGo and reply in text."
                             }
                             crate::research::Mode::Explicit => {
-                                "Lupe anklicken oder „Suche im Web nach …“ sagen."
+                                "Use the search icon to look up a question."
                             }
                             crate::research::Mode::Off => {
-                                "Hintergrundsuche aus. Explizite Website-Befehle bleiben verfügbar."
+                                "Background search is off. You can still open websites."
                             }
                         });
                     }
@@ -1204,16 +1317,16 @@ impl Panel {
                         || (i >= 2 && !crate::transcribe::full_installed())
                     {
                         self.status(if i >= 2 {
-                            "Bitte Get-TranscribeFull.ps1 im OpenDive-Ordner starten."
+                            "Run Get-TranscribeFull.ps1 in the OpenDive folder."
                         } else {
-                            "Bitte Get-Transcribe.ps1 im OpenDive-Ordner starten."
+                            "Run Get-Transcribe.ps1 in the OpenDive folder."
                         });
                         return;
                     }
                     self.nano = i != 0;
                     if crate::transcribe::save(i).is_err() {
                         self.refresh();
-                        self.status("Spracherkennung nur für diese Sitzung geändert.");
+                        self.status("Speech recognition changed for this session only.");
                         return;
                     }
                 }
@@ -1221,23 +1334,20 @@ impl Panel {
             REPLIES => {
                 if let Some(i) = self.menu(
                     REPLIES,
-                    &["Nur Text", "Text und Sprachausgabe"],
+                    &["Text only", "Text and voice"],
                     usize::from(self.speak),
                 ) {
                     self.speak = i == 1;
                     if crate::reply::save(self.speak).is_err() {
                         self.refresh();
-                        self.status("Sprachausgabe nur für diese Sitzung geändert.");
+                        self.status("Voice replies changed for this session only.");
                         return;
                     }
                 }
             }
             ACT => {
-                if let Some(i) = self.menu(
-                    ACT,
-                    &["Nur zeigen", "Automatik"],
-                    usize::from(self.mode == AUTO),
-                ) {
+                if let Some(i) = self.menu(ACT, &["Guide", "Auto"], usize::from(self.mode == AUTO))
+                {
                     self.mode = [GUIDE, AUTO][i];
                     if i != 0 {
                         self.embed = false;
@@ -1246,7 +1356,7 @@ impl Panel {
             }
             GUIDE => self.mode = GUIDE,
             PROVIDER => {
-                let mut list = vec!["Windows lokal"];
+                let mut list = vec!["Windows only"];
                 list.extend(PROVIDERS.iter().map(|p| {
                     if *p == crate::model::Provider::Local {
                         "Local API / LM Studio"
@@ -1277,18 +1387,16 @@ impl Panel {
             FORMAT => {
                 if let Some(i) = self.menu(
                     id,
-                    &["Nur Text (OCR)", "Fensterbild"],
+                    &["Screen text (OCR)", "Window image"],
                     usize::from(!self.text_only),
                 ) {
                     self.text_only = i == 0;
                 }
             }
             FOLLOW => {
-                if let Some(i) = self.menu(
-                    id,
-                    &["1 Schritt", "Bis zu 6 Schritte"],
-                    usize::from(self.follow),
-                ) {
+                if let Some(i) =
+                    self.menu(id, &["One step", "Up to 6 steps"], usize::from(self.follow))
+                {
                     self.follow = i == 1;
                 }
             }
@@ -1319,31 +1427,25 @@ impl Panel {
             let set = |id, s: &str| {
                 SetWindowTextW(self.field(id), wide(s).as_ptr());
             };
+            let local_name = self.local_name();
             set(
                 PROVIDER,
                 if self.standby.is_some() {
-                    "Privat · llama.cpp"
+                    &local_name
                 } else if self.embed {
                     "Ollama + OCR"
                 } else if self.choice == 0 {
-                    "Windows lokal"
+                    "Windows only"
                 } else {
                     PROVIDERS[self.choice - 1].label()
                 },
             );
             if crate::privacy::active() {
-                set(ENGINE, "Privat · Web aus");
+                set(ENGINE, "Private · Web off");
             } else {
                 set(ENGINE, &format!("Web · {}", self.research.label()));
             }
-            set(
-                ACT,
-                if self.mode == AUTO {
-                    "Automatik"
-                } else {
-                    "Nur zeigen"
-                },
-            );
+            set(ACT, if self.mode == AUTO { "Auto" } else { "Guide" });
             set(
                 ASR,
                 if crate::transcribe::mode() == 3 {
@@ -1353,31 +1455,31 @@ impl Panel {
                 } else if self.nano {
                     "Cohere Transcribe 2 Nano"
                 } else {
-                    "Spracherkennung   ·   Vosk"
+                    "Speech    ·    Vosk"
                 },
             );
             set(
                 REPLIES,
                 if self.speak {
-                    "Antworten   ·   Text und Stimme"
+                    "Replies    ·    Text and voice"
                 } else {
-                    "Antworten    ·    Nur Text"
+                    "Replies    ·    Text only"
                 },
             );
             set(
                 FORMAT,
                 if self.text_only {
-                    "Nur Text (OCR)"
+                    "Screen text (OCR)"
                 } else {
-                    "Fensterbild"
+                    "Window image"
                 },
             );
             set(
                 FOLLOW,
                 if self.follow {
-                    "Max. 6 Schritte"
+                    "Up to 6 steps"
                 } else {
-                    "1 Schritt"
+                    "One step"
                 },
             );
             if let Some(t) = self.quick {
@@ -1430,12 +1532,20 @@ impl Panel {
             place(MODEL, 30, y, if key { 226 } else { 490 }, 23, active);
             place(SECRET, 294, y, 228, 23, key && active);
             place(URL, 30, 247, 490, 23, custom && active);
+            place(
+                LOAD_GGUF,
+                354,
+                203,
+                180,
+                37,
+                full && crate::privacy::active(),
+            );
             place(ASR, 18, 82 + offset, 246, 35, self.expanded);
             place(REPLIES, 272, 82 + offset, 262, 35, self.expanded);
             set(
                 KEY_HINT,
                 &format!(
-                    "Mikrofon  {}     ·     Leiste  {}",
+                    "Voice   {}      ·      Panel   {}",
                     if self.one_key {
                         format!("F8  /  {}", self.mic_shortcut.caption('M'))
                     } else {
@@ -1470,21 +1580,21 @@ impl Panel {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
             let hint = if cfg!(feature = "desktop-test") {
-                "Testaufnahme · Leerer Editor → hallo welt → Rechner"
+                "Test audio · Notepad → hallo welt → Calculator"
             } else if crate::privacy::active() {
-                "Privat · Sitzung nur im RAM. Esc beendet und löscht den Kontext."
+                "Private   /   Session in memory only. Esc clears it."
             } else if self.embed {
-                "Lokale Textsuche mit Ollama"
+                "Local text search with Ollama"
             } else if self.choice == 1 && self.text_only {
-                "Ollama erhält Fenstertext. Sprache bleibt auf diesem PC."
+                "Ollama receives window text. Audio stays on this PC."
             } else if self.choice > 0 && self.text_only {
-                "Der Anbieter erhält Auftrag und Fenstertext. Audio bleibt lokal."
+                "Provider receives your request and window text. Audio stays local."
             } else if self.choice > 0 {
-                "Der Anbieter erhält Auftrag und Fensterbild. Audio bleibt lokal."
+                "Provider receives your request and window image. Audio stays local."
             } else if self.mode == AUTO {
-                "Per Mikrofon über Apps hinweg arbeiten. „Stopp“ beendet die Sitzung."
+                "Control apps by voice. Say “Stop” to end the session."
             } else {
-                "Nur Markierungen und Antworten. Keine Eingaben."
+                "Guide highlights targets and answers questions without taking actions."
             };
             self.status(if self.expanded { hint } else { "" });
             RedrawWindow(
@@ -1600,15 +1710,15 @@ impl Panel {
             let work = info.rcWork;
             let x = (work.left + work.right - px(LIVE_W)) / 2;
             let caption = body;
-            let marking = p.is_some() && head.starts_with("Markiert");
+            let marking = p.is_some() && head.starts_with("Highlighted");
             let body = if marking {
-                "Markiert · Zum Ausblenden klicken"
+                "Highlighted · Click to hide"
             } else {
                 body
             };
             let height = match body.chars().count() {
                 _ if body.contains('\n') => 195,
-                0..=33 if head == "Hört zu" || marking => 58,
+                0..=33 if head == "Listening" || marking => 58,
                 0..=57 => 88,
                 58..=110 => 124,
                 111..=164 => 164,
@@ -1741,6 +1851,10 @@ impl Drop for Panel {
 }
 #[test]
 fn panel_profiles_and_layout() -> Result<()> {
+    let private = std::env::var_os("OPENDIVE_PRIVATE_LAYOUT").is_some();
+    if private {
+        crate::privacy::initialize(std::iter::empty());
+    }
     let mut panel = if std::env::var_os("OPENDIVE_LAYOUT_TEST").is_some() {
         Panel::create()?
     } else {
@@ -1751,7 +1865,10 @@ fn panel_profiles_and_layout() -> Result<()> {
     panel.one_key = true;
     panel.refresh();
     for (profile, filename) in [
+        (0, "compact"),
         (0, "circuit"),
+        (0, "switch"),
+        (0, "followup"),
         (0, "cycle"),
         (0, "offline"),
         (PROVIDERS.len(), "custom"),
@@ -1759,7 +1876,15 @@ fn panel_profiles_and_layout() -> Result<()> {
         (0, "listening"),
         (0, "settings"),
         (0, "answer"),
+        (2, "local"),
+        (3, "openai"),
+        (4, "gemini"),
+        (5, "claude"),
+        (6, "openrouter"),
     ] {
+        if private && profile != 0 {
+            continue;
+        }
         panel.choose(profile);
         if filename == "settings" {
             panel.expanded = true;
@@ -1792,31 +1917,43 @@ fn panel_profiles_and_layout() -> Result<()> {
                 );
                 SetWindowTextW(panel.field(URL), w!("https://example.net/v1"));
                 assert!(text(panel.field(SECRET)).is_empty());
-                SetWindowTextW(panel.field(EDIT), w!("Klicke auf Einstellungen"));
+                SetWindowTextW(panel.field(EDIT), w!("Click Settings"));
             }
             if std::env::var_os("OPENDIVE_LAYOUT_TEST").is_none() {
                 continue;
             }
-            let render = if matches!(filename, "circuit" | "cycle") {
+            let render = if matches!(filename, "circuit" | "cycle" | "switch") {
                 panel.draw(
                     &crate::diagram::Diagram::local(
-                        if filename == "circuit" {
-                            "stromkreis"
-                        } else {
-                            "wasserkreislauf"
+                        match filename {
+                            "circuit" => "draw a circuit",
+                            "switch" => "open the switch",
+                            _ => "draw the water cycle",
                         },
-                        None,
+                        crate::diagram::Diagram::local("draw a circuit", None).as_ref(),
                     )
                     .unwrap(),
                 );
                 GetClientRect(panel.drawing, &mut r);
                 panel.drawing
             } else if filename == "answer" {
-                panel.live("Fertig  ·  3 Schritte","Die Zusammenfassung steht im Editor. Die Besprechung beginnt morgen um 9 Uhr. Bitte bring die neue Übersicht für das Team mit.",None);
+                panel.live(
+                    "Done  ·  3 steps",
+                    "Your summary is in Notepad. The meeting starts tomorrow at 9 AM.",
+                    None,
+                );
                 GetClientRect(panel.picker, &mut r);
                 panel.picker
-            } else if filename == "listening" {
-                panel.live("Hört zu", "Klicke auf Einstellungen", None);
+            } else if matches!(filename, "listening" | "followup") {
+                panel.live(
+                    "Listening",
+                    if filename == "listening" {
+                        "draw a circuit"
+                    } else {
+                        "open the switch"
+                    },
+                    None,
+                );
                 panel.level(48);
                 GetClientRect(panel.picker, &mut r);
                 panel.picker
@@ -1864,6 +2001,9 @@ fn panel_profiles_and_layout() -> Result<()> {
         }
     }
     panel.clear();
+    if private {
+        return Ok(());
+    }
     panel.choose(PROVIDERS.len());
     assert_eq!(panel.model(), "my-model");
     assert!(panel.selected_model()?.is_some());

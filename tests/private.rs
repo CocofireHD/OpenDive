@@ -17,13 +17,13 @@ async fn default_desktop_denies_external_sinks_even_if_called_directly() {
     }
     let http = model::client().unwrap();
     let err = research::answer(&http, None, "fixture").await.unwrap_err();
-    assert!(err.to_string().contains("ausgeschaltet"));
+    assert!(err.to_string().contains("is off"));
     assert!(
         web::Site::GitHub
             .search("fixture")
             .unwrap_err()
             .to_string()
-            .contains("Privatmodus")
+            .contains("private mode")
     );
     let label = opendive::reading::Label {
         text: "fixture".into(),
@@ -34,7 +34,7 @@ async fn default_desktop_denies_external_sinks_even_if_called_directly() {
             .await
             .unwrap_err()
             .to_string()
-            .contains("Privatmodus")
+            .contains("private mode")
     );
     for command in [
         "suche auf youtube nach rust und vergleiche die ersten fünf videos",
@@ -46,7 +46,7 @@ async fn default_desktop_denies_external_sinks_even_if_called_directly() {
         let reply = work
             .submit(command, None, None, &http, research::Mode::Auto)
             .unwrap();
-        assert!(reply.contains("Privatmodus"), "{command} returned {reply}");
+        assert!(reply.contains("private mode"), "{command} returned {reply}");
         assert!(!work.working());
     }
 }

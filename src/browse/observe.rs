@@ -19,7 +19,7 @@ async fn open(url: &str, origin: &str, tab: Option<&Value>) -> Result<Value> {
         args["allowedOrigins"] = json!([origin]);
     }
     let reply = mcp::call("navigate", args).await?;
-    let id = tab_id(&reply).context("Kein Browse-Tab für die Analyse.")?;
+    let id = tab_id(&reply).context("No Browse tab to analyze.")?;
     ensure!(
         tab.is_none_or(|t| t == id)
             && reply["pending"] != true
@@ -30,7 +30,7 @@ async fn open(url: &str, origin: &str, tab: Option<&Value>) -> Result<Value> {
                 .as_str()
                 .and_then(|u| reqwest::Url::parse(u).ok())
                 .is_some_and(|url| url.origin().ascii_serialization() == origin),
-        "Browse konnte die richtige Seite nicht bestätigen. Prüfe Browser und Anmeldung."
+        "Browse could not verify the page. Check your browser and sign-in."
     );
     Ok(id.clone())
 }
@@ -47,12 +47,9 @@ async fn read(tab: &Value, kind: &str, origin: &str, limit: usize, expected: &st
             sleep(Duration::from_millis(320)).await;
         }
         let data = evaluate(tab, SNAPSHOT, args.clone()).await?;
-        ensure!(
-            data["error"] != true,
-            "Der ausgewählte Tab hat sich geändert."
-        );
+        ensure!(data["error"] != true, "The selected tab changed.");
         let mut page: Page =
-            serde_json::from_value(data).context("Browse liefert keine Seitendaten.")?;
+            serde_json::from_value(data).context("Browse returned no page data.")?;
         page.rows.truncate(limit);
         if !page.rows.is_empty() {
             if page.rows.len() == limit
@@ -64,9 +61,7 @@ async fn read(tab: &Value, kind: &str, origin: &str, limit: usize, expected: &st
             last = Some(page);
         }
     }
-    last.context(
-        "Keine passenden Einträge gefunden. Anmeldung, Einwilligungsseite oder Ladezustand prüfen.",
-    )
+    last.context("No matching entries. Check sign-in, consent and loading status.")
 }
 
 pub(crate) async fn search(site: Site, term: &str, limit: usize) -> Result<Page> {
@@ -98,7 +93,7 @@ pub(crate) async fn studio(limit: usize, reach: bool) -> Result<Page> {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         })
-        .context("Kein aktiver YouTube-Kanal. Öffne YouTube Studio im gekoppelten Browser.")?;
+        .context("No active channel. Open YouTube Studio in the paired browser.")?;
     let url = format!("{STUDIO}/channel/{id}/videos/upload");
     open(&url, STUDIO, Some(&tab)).await?;
     let mut page = read(
@@ -131,7 +126,7 @@ pub(crate) async fn studio(limit: usize, reach: bool) -> Result<Page> {
                 let data = evaluate(&tab, SNAPSHOT, args.clone()).await?;
                 ensure!(
                     data["error"] != true,
-                    "Studio hat das Video oder den Zeitraum gewechselt."
+                    "Studio switched the video or date range."
                 );
                 if let Some(value) = data["ctr"].as_f64().filter(|n| (0.0..=100.0).contains(n)) {
                     row.ctr = Some(value);
@@ -159,11 +154,11 @@ async fn shared(target: Target, limit: usize, video: bool) -> Result<Option<Page
     let tabs = mcp::call("tabs", json!({"action":"list"})).await?;
     let verified = matching_tab(&tabs, &title)
         .filter(|v| tab_id(v) == Some(&tab))
-        .context("Browse-Tab hat sich geändert.")?;
-    let name = verified["title"].as_str().context("Kein Tab-Titel.")?;
+        .context("Browse tab changed.")?;
+    let name = verified["title"].as_str().context("Missing tab title.")?;
     let page = read(&tab, if video { "videos" } else { "page" }, "", limit, name).await?;
     target.check()?;
-    ensure!(window_title(target) == title, "Tab hat sich geändert.");
+    ensure!(window_title(target) == title, "Tab changed.");
     Ok(Some(page))
 }
 
@@ -208,7 +203,7 @@ pub(crate) async fn current(target: Target, limit: usize, video: bool) -> Result
     ensure!(window_title(target) == name, "Fensterinhalt gewechselt.");
     ensure!(
         !rows.is_empty(),
-        "Keine lesbaren Einträge. Öffne die Seite und teile den Tab in Browse."
+        "No readable entries. Open the page and share the tab in Browse."
     );
     Ok(Page {
         name: format!("Windows · {name}"),

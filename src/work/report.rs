@@ -22,7 +22,7 @@ pub(super) fn metric(row: &Row) -> Option<(&'static str, f64)> {
     let mut words = text.split_whitespace().rev();
     let unit = loop {
         match words.next()?.trim_matches(['.', ',', '·']) {
-            "views" | "view" | "aufrufe" | "aufruf" => break "Aufrufe",
+            "views" | "view" | "aufrufe" | "aufruf" => break "Views",
             "stars" | "sterne" => break "Stars",
             _ => (),
         }
@@ -83,21 +83,25 @@ pub(super) fn fallback(pages: &[Page]) -> Answer {
         let min = values.iter().map(|v| v.2).fold(f64::INFINITY, f64::min);
         return Answer {
             kurz: format!(
-                "{} · {n:.0} {unit}, höchster Wert von {} messbaren Einträgen.",
+                "{} · {n:.0} {unit}, the highest of {} comparable entries.",
                 short(&rows[i].label, 68),
                 values.len()
             ),
             details: format!(
-                "Spanne von {min:.0} bis {n:.0} {unit}. {} Einträge ohne passenden Wert. Keine zusätzliche KI-Auswertung verfügbar.",
+                "Range from {min:.0} to {n:.0} {unit}. {} entries without a matching value. No further model analysis available.",
                 rows.len() - values.len()
             ),
             belege: values.iter().map(|v| v.0 + 1).collect(),
         };
     }
-    Answer{
-        kurz:format!("{} Einträge. Keine KI-Auswertung. Erster Eintrag · {}",rows.len(),short(&rows[0].label,96)),
-        details:"Nur Quelldaten. Für eine inhaltliche Analyse ein lokales Ollama-Modell auswählen und starten.".into(),
-        belege:vec![1],
+    Answer {
+        kurz: format!(
+            "{} entries. No model analysis. First entry · {}",
+            rows.len(),
+            short(&rows[0].label, 96)
+        ),
+        details: "Source data only. Choose a local text model to analyze the contents.".into(),
+        belege: vec![1],
     }
 }
 
@@ -129,7 +133,7 @@ pub(super) fn workbook(
         .set_align(FormatAlign::VerticalCenter);
     let sheet = book.add_worksheet();
     sheet
-        .set_name("Analyse")?
+        .set_name("Analysis")?
         .set_column_width(0, 7)?
         .set_column_width(1, 38)?
         .set_column_width(2, 17)?
@@ -142,21 +146,17 @@ pub(super) fn workbook(
         .any(|row| row.ctr.is_some());
     let percent = num.clone().set_num_format("0.00%");
     if has_ctr {
-        sheet
-            .set_column_width(6, 16)?
-            .write_string_with_format(0, 6, "Klickrate", &header)?;
+        sheet.set_column_width(6, 23)?.write_string_with_format(
+            0,
+            6,
+            "Click-through rate",
+            &header,
+        )?;
     }
     sheet.set_freeze_panes(1, 1)?.set_row_height(0, 29)?;
-    for (index, name) in [
-        "Nr.",
-        "Eintrag",
-        "Messwert",
-        "Einheit",
-        "Quelldaten",
-        "Quelle",
-    ]
-    .iter()
-    .enumerate()
+    for (index, name) in ["No.", "Entry", "Value", "Unit", "Source data", "Source"]
+        .iter()
+        .enumerate()
     {
         sheet.write_string_with_format(0, index as u16, *name, &header)?;
     }
@@ -191,11 +191,11 @@ pub(super) fn workbook(
     let charted = units.len() >= 2 && units.iter().all(|v| *v == units[0]);
     let summary = book.add_worksheet();
     summary
-        .set_name("Fazit")?
+        .set_name("Summary")?
         .set_column_width(0, 20)?
         .set_column_width(1, 97)?;
     summary
-        .merge_range(0, 0, 0, 1, "OpenDive    /    Auswertung", &title)?
+        .merge_range(0, 0, 0, 1, "OpenDive    /    Analysis", &title)?
         .set_row_height(0, 38)?;
     let refs = answer
         .belege
@@ -204,20 +204,20 @@ pub(super) fn workbook(
         .collect::<Vec<_>>()
         .join(", ");
     for (i, (name, value, height)) in [
-        ("Auftrag", short(&brief.join(" · "), 430), 90.),
-        ("Kurzfassung", answer.kurz.clone(), 54.),
-        ("Auswertung", answer.details.clone(), 186.),
+        ("Task", short(&brief.join(" · "), 430), 90.),
+        ("Overview", answer.kurz.clone(), 54.),
+        ("Findings", answer.details.clone(), 186.),
         (
-            "Belege",
-            format!("Einträge {refs} auf dem Blatt Analyse"),
+            "Evidence",
+            format!("Entries {refs} on the Analysis sheet"),
             32.,
         ),
         (
-            "Messwerte",
+            "Measurements",
             if charted {
-                "Gerundete Quellenwerte können ungenau sein. Leere Felder sind unbekannt."
+                "Rounded values may be approximate. Empty fields are unknown."
             } else {
-                "Kein Diagramm. Mindestens zwei Messwerte derselben Einheit erforderlich."
+                "A chart requires at least two measurements with the same unit."
             }
             .into(),
             42.,
@@ -246,8 +246,8 @@ pub(super) fn workbook(
             .set_height((r * 42 + 90).clamp(280, 860));
         chart
             .add_series()
-            .set_categories(("Analyse", 1, 1, r, 1))
-            .set_values(("Analyse", 1, 2, r, 2))
+            .set_categories(("Analysis", 1, 1, r, 1))
+            .set_values(("Analysis", 1, 2, r, 2))
             .set_point_colors(&points);
         chart.legend().set_hidden();
         summary.insert_chart(7, 0, &chart)?;
@@ -268,12 +268,12 @@ fn documents() -> Result<PathBuf> {
                 buf.as_mut_ptr(),
             )
         } == 0,
-        "Dokumente nicht gefunden."
+        "Documents folder not found."
     );
     let end = buf
         .iter()
         .position(|v| *v == 0)
-        .context("Ungültiger Dokumentpfad.")?;
+        .context("Invalid Documents path.")?;
     Ok(PathBuf::from(String::from_utf16(&buf[..end])?).join("OpenDive"))
 }
 
@@ -282,7 +282,7 @@ pub(super) fn write_new(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_millis();
-    let path = dir.join(format!("Analyse-{stamp}.xlsx"));
+    let path = dir.join(format!("Analysis-{stamp}.xlsx"));
     let mut file = fs::File::create_new(&path)?;
     if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
         drop(file);
@@ -297,9 +297,9 @@ pub(super) fn save(brief: &[String], pages: &[Page], a: &Answer) -> Result<Strin
     let (bytes, charted) = workbook(brief, pages, a)?;
     let path = write_new(&documents()?, &bytes)?;
     let note = if charted {
-        "Tabelle mit Diagramm"
+        "Workbook with chart"
     } else {
-        "Tabelle ohne Diagramm · keine vergleichbaren Zahlen"
+        "Workbook without chart · no comparable values"
     };
     Ok(format!("{note} · {}", path.display()))
 }

@@ -36,7 +36,7 @@ pub fn active() -> bool {
 pub fn require_connected() -> Result<()> {
     ensure!(
         !active(),
-        "Im Privatmodus gesperrt. Für externe Dienste mit --connected starten."
+        "Blocked in private mode. Start with --connected for external services."
     );
     Ok(())
 }
@@ -64,6 +64,25 @@ pub(crate) fn local_path(path: &Path) -> bool {
         && matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
 }
 
+/// Check the selection before replacing the current worker. Only the GGUF
+/// header is inspected here. llama.cpp validates the architecture and tensors.
+pub(crate) fn selected_file(path: &Path) -> Result<PathBuf> {
+    use std::io::Read;
+    ensure!(
+        local_path(path)
+            && path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("gguf")),
+        "Select a .gguf file on this PC."
+    );
+    let path = path.canonicalize()?;
+    ensure!(local_path(&path) && path.is_file(), "Choose a local file.");
+    let mut magic = [0; 4];
+    std::fs::File::open(&path)?.read_exact(&mut magic)?;
+    ensure!(&magic == b"GGUF", "This file has no GGUF header.");
+    Ok(path)
+}
+
 pub fn weights() -> Result<Option<PathBuf>> {
     let file = match std::env::var_os("OPENDIVE_GGUF") {
         Some(v) if v == "off" => return Ok(None),
@@ -71,7 +90,7 @@ pub fn weights() -> Result<Option<PathBuf>> {
             let path = PathBuf::from(v);
             ensure!(
                 local_path(&path) && path.is_file(),
-                "OPENDIVE_GGUF muss eine vorhandene lokale Datei sein."
+                "OPENDIVE_GGUF must point to an existing local file."
             );
             Some(path)
         }
@@ -134,7 +153,7 @@ impl Standby {
             }
         })
         .await
-        .context("Modellstart abgebrochen")?
+        .context("Model startup canceled")?
     }
 
     pub(crate) fn preload(&self) {
@@ -181,7 +200,7 @@ impl Inference {
 
     pub(crate) async fn worker(&self) -> Result<&Worker> {
         let w = self.worker.get_or_try_init(|| self.source.take()).await?;
-        ensure!(w.running(), "Lokaler Modellprozess beendet.");
+        ensure!(w.running(), "Local model worker exited.");
         Ok(w)
     }
 }
@@ -201,7 +220,31 @@ fn private_is_default_and_wins_conflicts() {
 
 #[test]
 fn excludes_unc_and_relative_model_paths() {
+    assert!(selected_file(Path::new("remote.gguf")).is_err());
+    assert!(selected_file(Path::new(r"\\host\share\model.gguf")).is_err());
     assert!(local_path(Path::new(r"D:\AI\chat.gguf")));
     assert!(!local_path(Path::new(r"\\server\share\chat.gguf")));
     assert!(!local_path(Path::new("model.gguf")));
+}
+
+#[test]
+fn rejects_broken_selection_before_switching() {
+    let path = std::env::temp_dir().join(format!("opendive-invalid-{}.gguf", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    std::io::Write::write_all(&mut file, b"FAIL").unwrap();
+    drop(file);
+    let result = selected_file(&path);
+    std::fs::remove_file(path).unwrap();
+    assert!(result.unwrap_err().to_string().contains("GGUF header"));
+}
+
+#[tokio::test]
+#[ignore = "requires a trusted local OPENDIVE_GGUF file and the llama.cpp runtime"]
+async fn load_selected_gguf() -> Result<()> {
+    let path = PathBuf::from(std::env::var_os("OPENDIVE_GGUF").context("Set OPENDIVE_GGUF")?);
+    let file = selected_file(&path)?;
+    let worker = Standby::new(file).take().await?;
+    worker.warm_text().await?;
+    ensure!(worker.running(), "Worker stopped during warmup");
+    Ok(())
 }

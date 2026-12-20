@@ -17,7 +17,7 @@ pub(crate) fn runtime() -> Result<std::path::PathBuf> {
         .iter()
         .map(|p| root.join(p))
         .find(|bin| bin.join("llama-server.exe").is_file())
-        .context("llama.cpp fehlt. Get-TranscribeFull.ps1 -RuntimeOnly ausführen.")
+        .context("Missing llama.cpp. Run Get-TranscribeFull.ps1 -RuntimeOnly.")
 }
 pub fn installed() -> bool {
     crate::speech::assets().is_ok_and(|dir| {
@@ -54,7 +54,7 @@ fn run<T: Send>(f: impl Future<Output = Result<T>> + Send) -> Result<T> {
                 .block_on(f)
         })
         .join()
-        .map_err(|_| anyhow::anyhow!("Spracherkennung unterbrochen"))?
+        .map_err(|_| anyhow::anyhow!("Speech recognition interrupted"))?
     })
 }
 impl Worker {
@@ -165,7 +165,7 @@ impl Worker {
         // Windows closes the last job handle even if OpenDive crashes.
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            ensure!(!job.is_null(), "Sprachprozess nicht verfügbar");
+            ensure!(!job.is_null(), "Worker unavailable");
             w.job = job as isize;
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -177,7 +177,7 @@ impl Worker {
                     std::mem::size_of_val(&info) as u32
                 ) != 0
                     && AssignProcessToJobObject(job, w.child.as_raw_handle()) != 0,
-                "Sprachprozess nicht isoliert"
+                "Could not isolate worker"
             );
         }
         run(async {
@@ -185,7 +185,7 @@ impl Worker {
             loop {
                 ensure!(
                     w.child.try_wait()?.is_none() && start.elapsed() < Duration::from_secs(40),
-                    "Lokales Modell konnte nicht starten"
+                    "Local model could not start"
                 );
                 if w.client
                     .get(format!("{}/health", w.url))
@@ -205,7 +205,7 @@ impl Worker {
                         .status();
                     ensure!(
                         status == reqwest::StatusCode::UNAUTHORIZED && w.running(),
-                        "Lokaler Zugriffsschutz fehlt."
+                        "Local access protection missing."
                     );
                     break;
                 }
@@ -242,13 +242,13 @@ impl Worker {
         }
     }
     pub fn recognize(&mut self, samples: &[i16]) -> Result<String> {
-        ensure!(self.child.try_wait()?.is_none(), "Cohere 2B beendet");
+        ensure!(self.child.try_wait()?.is_none(), "Cohere 2B stopped");
         let boundary = format!("OpenDive{:?}", unsafe {
             windows::Win32::System::Com::CoCreateGuid()?
         });
         let mut body = Vec::new();
         for (k, v) in [
-            ("language", "de"),
+            ("language", crate::speech::language()),
             ("response_format", "json"),
             ("temperature", "0"),
         ] {
@@ -283,7 +283,7 @@ impl Worker {
                 .await?;
             Ok(reply["text"]
                 .as_str()
-                .context("Keine Transkription erhalten")?
+                .context("No transcript received")?
                 .trim()
                 .to_owned())
         })

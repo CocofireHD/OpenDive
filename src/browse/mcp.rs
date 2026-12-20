@@ -28,7 +28,7 @@ struct Client {
 
 impl Client {
     async fn connect() -> Result<Self> {
-        let exe = binary().context("OpenCode Browse fehlt.")?;
+        let exe = binary().context("OpenCode Browse is missing.")?;
         let mut child = Command::new(exe)
             .args(["mcp", "--tools", "plain"])
             .creation_flags(0x08000000) // CREATE_NO_WINDOW
@@ -84,7 +84,7 @@ impl Client {
                 .take(1024 * 1024)
                 .read_until(b'\n', &mut line)
                 .await?;
-            ensure!(line.last() == Some(&b'\n'), "Ungültige Browse-Antwort.");
+            ensure!(line.last() == Some(&b'\n'), "Invalid Browse reply.");
             let mut response: Value = serde_json::from_slice(&line)?;
             if response.get("id").is_none() {
                 continue; // progress notification
@@ -105,16 +105,16 @@ fn decode(mut response: Value) -> Result<Value> {
             .as_str()
             .is_some_and(|s| s.contains("relay did not start"))
         {
-            bail!("OpenCode Browse konnte den lokalen Dienst nicht starten. Prüfe browse status.");
+            bail!("OpenCode Browse could not start the local service. Check browse status.");
         }
-        bail!("OpenCode Browse konnte den Auftrag nicht ausführen.");
+        bail!("OpenCode Browse could not complete the task.");
     }
     if response["structuredContent"].is_object() {
         return Ok(response["structuredContent"].take());
     }
     let text = response["content"][0]["text"]
         .as_str()
-        .context("Browse-Antwort fehlt.")?;
+        .context("Missing Browse reply.")?;
     Ok(serde_json::from_str(text)?)
 }
 
@@ -146,7 +146,7 @@ pub(super) async fn call(name: &'static str, arguments: Value) -> Result<Value> 
         client.request("tools/call", json!({"name":name,"arguments":arguments})),
     )
     .await
-    .context("OpenCode Browse antwortet nicht.")??;
+    .context("OpenCode Browse is not responding.")??;
     *slot = Some(client);
     decode(response)
 }

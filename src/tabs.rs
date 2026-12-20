@@ -13,10 +13,10 @@ pub enum Shortcut {
 impl Shortcut {
     pub fn status(self) -> &'static str {
         match self {
-            Self::New => "Neuer Tab · Strg + T gesendet.",
-            Self::Next => "Nächster Tab · Strg + Tab gesendet.",
-            Self::Previous => "Voriger Tab · Strg + Umschalt + Tab gesendet.",
-            Self::Last => "Letzter Tab · Strg + 9 gesendet.",
+            Self::New => "New tab · Ctrl + T sent.",
+            Self::Next => "Next tab · Ctrl + Tab sent.",
+            Self::Previous => "Previous tab · Ctrl + Shift + Tab sent.",
+            Self::Last => "Last tab · Ctrl + 9 sent.",
         }
     }
 }
@@ -44,7 +44,19 @@ pub fn command(raw: &str) -> Option<Step> {
     {
         return None;
     }
-    let text = filler(&words);
+    let text = filler(&words).trim_start_matches("please ");
+    match text {
+        "next tab" | "switch to the next tab" | "switch to next tab" => {
+            return Some(Step::Tab(Shortcut::Next));
+        }
+        "previous tab" | "switch to the previous tab" | "switch to previous tab" => {
+            return Some(Step::Tab(Shortcut::Previous));
+        }
+        "last tab" | "switch to the last tab" | "switch to last tab" => {
+            return Some(Step::Tab(Shortcut::Last));
+        }
+        _ => {}
+    }
     if [
         "schreib",
         "tippe ",

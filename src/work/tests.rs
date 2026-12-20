@@ -167,7 +167,7 @@ async fn steering_and_cancel_are_scoped() {
     submit(&mut work, "Analyse abbrechen");
     assert!(!work.jobs[0].working() && !work.jobs[0].save && work.jobs[1].working());
     tokio::task::yield_now().await;
-    assert!(work.poll(&http).unwrap().contains("Aufgabe 2"));
+    assert!(work.poll(&http).unwrap().contains("Task 2"));
     assert_eq!(work.jobs[1].total(), 5);
     assert!(work.jobs[1].answer.is_some());
     assert!(!work.working());
@@ -189,13 +189,13 @@ async fn collapse_duplicates_keep_previous_evidence_and_respect_offline() {
             Mode::Off,
         )
         .unwrap();
-    assert!(denied.contains("ausgeschaltet"));
+    assert!(denied.contains("is off"));
     assert_eq!(work.jobs.len(), 1);
     tokio::task::yield_now().await;
     work.poll(&http);
     work.jobs[0].gather = Some(Pending::run(async { Ok(sample()) }));
     tokio::task::yield_now().await;
-    assert!(work.poll(&http).unwrap().contains("schon erfasst"));
+    assert!(work.poll(&http).unwrap().contains("already captured"));
     assert_eq!(work.jobs[0].pages.len(), 1);
     let mut second = sample();
     second.name = "Neue Quelle".into();
@@ -254,7 +254,7 @@ async fn local_ollama_and_spreadsheet() -> Result<()> {
     assert!(
         answer.kurz.contains("Server")
             && answer.belege.contains(&3)
-            && !answer.details.contains("KI-Auswertung")
+            && !answer.details.contains("No model analysis")
     );
     job.pages[0].rows[1].label = "=1+2".into();
     job.pages[0].rows[2].ctr = Some(4.3);
@@ -285,10 +285,29 @@ async fn result_recall_and_editor_are_scoped_to_the_selected_job() {
     let details = work
         .submit("Mehr Details", None, None, &http, Mode::Auto)
         .unwrap();
-    assert!(details.contains("Spanne"));
+    assert!(details.contains("Range"));
     assert!(
         work.submit("Zeig mir das Ergebnis", None, None, &http, Mode::Auto)
             .unwrap()
             .contains(&first)
     );
+}
+
+#[test]
+fn english_analysis_followups() {
+    assert_eq!(
+        request::parse("Analyze this window", false),
+        Some(Request::Start(Source::Current))
+    );
+    assert_eq!(request::parse("Add this page", true), Some(Request::Add));
+    assert_eq!(
+        request::parse("What did you find?", true),
+        Some(Request::Recall)
+    );
+    assert_eq!(
+        request::parse("Export to Excel", true),
+        Some(Request::Export)
+    );
+    assert_eq!(request::parse("Do not analyze this window", false), None);
+    assert_eq!(request::parse("Type analyze this window", false), None);
 }

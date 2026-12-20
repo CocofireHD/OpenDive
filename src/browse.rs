@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::time::timeout;
 
 const GROUP: &str = "OpenDive";
-const OFFLINE: &str = "OpenCode Browse ist offline. Öffne den gekoppelten Browser.";
+const OFFLINE: &str = "OpenCode Browse is offline. Open the paired browser.";
 
 async fn connected() -> Result<()> {
     let status = mcp::call("status", json!({})).await?;
@@ -21,7 +21,7 @@ async fn connected() -> Result<()> {
             .filter(|v| v["connected"] == true)
             .count()
             <= 1),
-        "Mehrere Browse-Browser verbunden. Wähle den gewünschten Browser im Vordergrund."
+        "Several browsers connected. Focus the one you want."
     );
     Ok(())
 }
@@ -74,29 +74,26 @@ impl Operation {
                             .await?;
                     reply["scrollY"]
                         .as_f64()
-                        .context("Keine Scrollposition gemeldet.")?
+                        .context("No scroll position reported.")?
                         - before
                 };
                 ensure!(
                     movement * f64::from(delta) > 0.0,
-                    "Scrollgrenze erreicht oder keine Bewegung erkannt."
+                    "Reached the scroll limit or detected no movement."
                 );
                 Ok(if delta > 0 {
-                    "Browse · Nach unten gescrollt."
+                    "Browse · Scrolled down."
                 } else {
-                    "Browse · Nach oben gescrollt."
+                    "Browse · Scrolled up."
                 })
             }
             Self::Player(want) => {
                 // Only a single visible player, with a directional action. Never toggle.
                 let result = evaluate(tab, PLAYER, json!(*want == Playback::Pause)).await?;
-                ensure!(
-                    result == true,
-                    "Kein eindeutiger Player oder Wiedergabe blockiert."
-                );
+                ensure!(result == true, "No unique player or playback blocked.");
                 Ok(match want {
-                    Playback::Play => "Browse · Wiedergabe läuft.",
-                    Playback::Pause => "Browse · Wiedergabe pausiert.",
+                    Playback::Play => "Browse · Playing.",
+                    Playback::Pause => "Browse · Paused.",
                 })
             }
             Self::Click(label) => {
@@ -105,11 +102,11 @@ impl Operation {
                 let name = found["name"]
                     .as_str()
                     .filter(|n| n.to_lowercase() == *label)
-                    .context("Kein eindeutiges Navigationsziel im Tab.")?;
+                    .context("No unique navigation target in the tab.")?;
                 let role = match found["role"].as_str() {
                     Some("button") => "button",
                     Some("link") => "link",
-                    _ => bail!("Kein Navigationsziel."),
+                    _ => bail!("No navigation target."),
                 };
                 let selector = format!("role={role}[name={}]", serde_json::to_string(name)?);
                 let reply = mcp::call(
@@ -120,7 +117,7 @@ impl Operation {
                 ensure!(
                     reply["clicked"].as_str().is_some_and(|s| !s.is_empty())
                         || reply["clicked"] == true,
-                    "Klick nicht bestätigt."
+                    "Click unconfirmed."
                 );
                 Ok("Browse · Angeklickt.")
             }
@@ -269,7 +266,7 @@ pub(crate) async fn foreground(
     target.check()?;
     ensure!(
         crate::target::cursor()? == origin && window_title(target) == title,
-        "Browserziel geändert."
+        "Browser target changed."
     );
     op.run(&tab).await.map(Some)
 }
@@ -286,16 +283,15 @@ impl Batch {
             Some(Step::Tab(Shortcut::New)) => "about:blank".to_owned(),
             Some(Step::Website(site)) => site.url().to_owned(),
             Some(Step::Search(site, query)) => site.search_url(&query)?.into(),
-            _ => bail!("Nenne zuerst eine Website oder einen neuen Tab für Browse."),
+            _ => bail!("Name a website or a new tab for Browse first."),
         };
         let mut actions = Vec::new();
         for step in steps {
             let Step::Task(text) = step else {
-                bail!("Ungültiger Folgeschritt für den Hintergrund-Tab.")
+                bail!("Invalid follow-up for the background tab.")
             };
             actions.push(
-                Operation::parse(&text)
-                    .context("Dieser Schritt ist im Hintergrund nicht verfügbar.")?,
+                Operation::parse(&text).context("This step is unavailable in the background.")?,
             );
         }
         Ok(Self { url, actions })
@@ -310,19 +306,19 @@ impl Batch {
             }),
         )
         .await?;
-        let tab = tab_id(&result).context("Kein Browse-Tab zurückgegeben.")?;
+        let tab = tab_id(&result).context("Browse did not return a tab.")?;
         ensure!(
             result["pending"] != true
                 && result["challenge"].is_null()
                 && result["dialog"].is_null()
                 && result["status"].as_u64().is_none_or(|s| s < 400),
-            "Hintergrund-Tab nicht bereit. Keine weiteren Schritte."
+            "Background tab not ready. Stopped."
         );
-        let mut last = "Browse · Tab geöffnet.";
+        let mut last = "Browse · Tab opened.";
         for op in self.actions {
             last = op.run(tab).await?;
         }
-        Ok(format!("Hintergrund · {last}"))
+        Ok(format!("Background · {last}"))
     }
 }
 
@@ -453,7 +449,7 @@ mod tests {
                 .scope(simulate, batch.run())
                 .await
                 .unwrap()
-                .contains("pausiert")
+                .contains("Paused")
         );
     }
 

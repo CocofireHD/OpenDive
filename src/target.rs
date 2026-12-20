@@ -28,7 +28,7 @@ impl Bounds {
         };
         ensure!(
             hr >= 0 && r.right > r.left && r.bottom > r.top,
-            "Fenstergröße nicht verfügbar."
+            "Window size unavailable."
         );
         Ok(Self {
             x: r.left,
@@ -74,7 +74,7 @@ impl Target {
                     && IsIconic(hwnd) == 0
                     && hwnd != GetDesktopWindow()
                     && hwnd != GetShellWindow(),
-                "Aktiviere zuerst eine andere App."
+                "Focus another app first."
             );
             let mut info = GUITHREADINFO {
                 cbSize: size_of::<GUITHREADINFO>() as u32,
@@ -82,7 +82,7 @@ impl Target {
             };
             ensure!(
                 GetGUIThreadInfo(tid, &mut info) != 0,
-                "Fokus konnte nicht geprüft werden."
+                "Could not verify focus."
             );
             Ok(Self {
                 hwnd: hwnd as isize,
@@ -96,7 +96,7 @@ impl Target {
     pub fn check(&self) -> Result<()> {
         ensure!(
             Self::foreground()? == *self,
-            "Fenster, Fokus oder Position geändert. Auftrag gestoppt."
+            "Window, focus or position changed. Task stopped."
         );
         Ok(())
     }
@@ -118,7 +118,7 @@ impl Target {
                 return Ok(p);
             }
         }
-        bail!("Kein freier Bereich zum Scrollen.")
+        bail!("No clear area to scroll.")
     }
     pub fn hit(&self, p: (i32, i32)) -> Result<()> {
         ensure!(self.bounds.contains(p), "Outside selected window");
@@ -126,7 +126,7 @@ impl Target {
             let hit = WindowFromPoint(POINT { x: p.0, y: p.1 });
             ensure!(
                 !hit.is_null() && GetAncestor(hit, GA_ROOT) as isize == self.hwnd,
-                "Ziel ist verdeckt oder nicht verfügbar."
+                "Target is covered or unavailable."
             );
         }
         Ok(())
@@ -142,7 +142,7 @@ impl Target {
             ensure!(
                 self.focus != 0
                     && unsafe { GetAncestor(self.focus as HWND, GA_ROOT) } as isize == self.hwnd,
-                "Wähle zuerst ein Eingabefeld aus."
+                "Select a text field first."
             );
             ensure!(
                 text.chars().count() == 1 && !text.chars().any(char::is_control),
@@ -217,7 +217,7 @@ impl Target {
         self.check()?;
         ensure!(
             crate::web::is_browser(self.hwnd),
-            "Für diesen Tab-Befehl muss ein Browser im Vordergrund sein."
+            "Focus the browser to control tabs."
         );
         let keys: &[u16] = match shortcut {
             Shortcut::New => &[VK_CONTROL, VK_T],
@@ -273,7 +273,7 @@ impl Target {
                     size_of::<INPUT>() as i32
                 ) as usize
                     == inputs.len(),
-                "Windows hat Eingaben blockiert. Bitte Ziel prüfen."
+                "Windows blocked input. Check your target."
             );
         }
         Ok(())

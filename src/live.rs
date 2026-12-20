@@ -166,7 +166,7 @@ impl Early {
         };
         anyhow::ensure!(
             self.phase == Phase::Done && same,
-            "Erster Schritt abweichend oder fehlgeschlagen. Keine weiteren Aktionen."
+            "First step changed or failed. Stopped."
         );
         plan.pop_front();
         Ok(())
@@ -186,9 +186,13 @@ pub fn command(raw: &str) -> Command {
     match s {
         // A short standalone "Stopp" can be decoded as "Shop". Prefer
         // terminating the session to accidentally submitting a new task.
-        "stopp" | "stop" | "shop" | "stopp bitte" | "beenden" | "mikrofon aus"
-        | "sitzung beenden" => return Command::Stop,
-        "zeichnung entfernen"
+        "stop listening" | "end session" | "stopp" | "stop" | "shop" | "stopp bitte"
+        | "beenden" | "mikrofon aus" | "sitzung beenden" => return Command::Stop,
+        "cancel"
+        | "hide diagram"
+        | "clear drawing"
+        | "dismiss"
+        | "zeichnung entfernen"
         | "diagramm schließen"
         | "skizze weg"
         | "zeichnung weg"
@@ -199,11 +203,19 @@ pub fn command(raw: &str) -> Command {
         | "nein"
         | "verwerfen"
         | "vergiss es" => return Command::Cancel,
-        "bestätigen" | "bestätige" | "ausführen" => return Command::Confirm,
+        "confirm" | "bestätigen" | "bestätige" | "ausführen" => return Command::Confirm,
         _ => {}
     }
     let s = s.strip_prefix("bitte ").unwrap_or(s);
-    for prefix in ["schreibe ", "schreib ", "tippe ", "tipp ", "diktiere "] {
+    for prefix in [
+        "write ",
+        "type ",
+        "schreibe ",
+        "schreib ",
+        "tippe ",
+        "tipp ",
+        "diktiere ",
+    ] {
         if let Some(text) = s.strip_prefix(prefix) {
             return Command::Submit(format!("Tippe \"{text}\""));
         }

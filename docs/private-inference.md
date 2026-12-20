@@ -14,12 +14,14 @@ ollama pull qwen3.5:2b
 .\Start-Opendive.ps1
 ```
 
-The installers and model download need internet access during setup. Skip any packs already present. The speech installer adds German streaming recognition. For a higher-accuracy second pass, run `.\Get-TranscribeFull.ps1` in place of the runtime-only command. This adds the same pinned runtime alongside the optional Cohere model. Typed Windows commands work without these downloads.
+The installers and model download need internet access during setup. Skip any packs already present. The speech installer adds English streaming recognition by default. Choose `-Language de` for German instead. When both packs are installed, set `$env:OPENDIVE_LANGUAGE = 'de'` before launching to use German speech. For a higher-accuracy second pass, run `.\Get-TranscribeFull.ps1` in place of the runtime-only command. This adds the same pinned runtime alongside the optional Cohere model. Typed Windows commands work without these downloads.
+
+In private mode, click the gear and **Load GGUF file…** to select a trusted local text model. The selection lasts until you quit or switch models. The picker checks the file header. Model compatibility still depends on llama.cpp.
 
 Ollama is one way to get weights. If you have a compatible local chat GGUF, you can skip Ollama completely and set `$env:OPENDIVE_GGUF = 'D:\Models\chat.gguf'` before launching. The default discovery reads only the installed Qwen 3.5 2B manifest and its local model blob under `OLLAMA_MODELS` or `%USERPROFILE%\.ollama\models`. There is no daemon request, model pull or remote fallback. With no recognized weights or runtime, OpenDive starts in Windows-only mode unless you explicitly supplied an invalid path.
 
-1. Open a test window with harmless text. Press **F8** and say “Analysiere dieses Fenster”. Ask “Was hast du bisher herausgefunden?” while the microphone is still active.
-2. Say “Scrolle nach unten” or “Zeig mir die Einstellungen”. Guidance can highlight a location. The constrained decoder described below has no click or typing operation.
+1. Open a test window with harmless text. Press **F8** and say “Analyze this window”. Ask “What did you find?” while the microphone is still active.
+2. Say “Scroll down” or “Show me Settings”. Guidance can highlight a location. The constrained decoder described below has no click or typing operation.
 3. Press **F8** again or **Esc**. Start another session and ask for the last result. The previous answer is unavailable. Use **Ctrl + Alt + D** to type an independent task.
 
 ## What stays on the PC
@@ -35,7 +37,7 @@ Ollama is one way to get weights. If you have a compatible local chat GGUF, you 
 
 The boundary is OpenDive’s own session content. A command can still launch a named website, interact with a browser, type in another application or rename a file. Those effects remain. Browser history, website logs, cloud sync, Windows paging, crash dumps, screen recorders, and the behavior of third-party binaries are outside this guarantee. Dropping buffers does not guarantee forensic memory erasure. In-flight native work can finish after cancellation. Only use trusted local models and binaries.
 
-For optional external integrations, close the app and run `.\Start-Opendive.ps1 -Mode Connected` or `opendive.exe --connected`. This restores the older provider menu, search, Browse and explicit exports. Those services have their own retention policies. The private profile takes precedence if both flags are passed. The separate diagnostic CLI includes other tests that can deliberately call external providers or use live windows. The `private` benchmark below works entirely on synthetic inputs.
+For optional external integrations, close the app and run `.\Start-Opendive.ps1 -Mode Connected` or `opendive.exe --connected`. This restores the provider menu, search, Browse and explicit exports. Those services have their own retention policies. The private profile takes precedence if both flags are passed. The separate diagnostic CLI includes other tests that can deliberately call external providers or use live windows. The `private` benchmark below works entirely on synthetic inputs.
 
 ## Customize without recompiling
 
@@ -47,8 +49,8 @@ Save this example as a UTF-8 JSON file on a local drive.
   "answer_seconds": 20,
   "voice_idle_seconds": 90,
   "guide_labels": {
-    "meinen Kalender": "Calendar",
-    "Nachrichten suchen": "Search messages"
+    "my calendar": "Calendar",
+    "find messages": "Search messages"
   }
 }
 ```
@@ -59,7 +61,7 @@ $env:OPENDIVE_DEVICE = 'auto'
 .\Start-Opendive.ps1
 ```
 
-Say “Zeig mir meinen Kalender” to point to a visible Calendar control. Aliases apply only to guidance. The mapped string must match a visible, enabled, unique Windows control. It never becomes a command. Unknown settings are rejected. The answer lifetime is 5–60 seconds. Voice idle expiry is 30–600 seconds. Setting `preload` to false defers chat loading until needed, which saves idle GPU memory. The device options are `auto`, `gpu` (Vulkan0) and `cpu`. Auto can fall back to CPU. Set `OPENDIVE_GGUF=off` for Windows-only operation. No setting can enable an external provider in the private profile.
+Say “Show me my calendar” to point to a visible Calendar control. Aliases apply only to guidance. The mapped string must match a visible, enabled, unique Windows control. It never becomes a command. Unknown settings are rejected. The answer lifetime is 5–60 seconds. Voice idle expiry is 30–600 seconds. Setting `preload` to false defers chat loading until needed, which saves idle GPU memory. The device options are `auto`, `gpu` (Vulkan0) and `cpu`. Auto can fall back to CPU. Set `OPENDIVE_GGUF=off` for Windows-only operation. No setting can enable an external provider in the private profile.
 
 Contributors can change the matching vocabulary in [prefill.rs](../src/prefill.rs), the local worker in [full_asr.rs](../src/full_asr.rs), the policy in [privacy.rs](../src/privacy.rs), and settings in [settings.rs](../src/settings.rs). All application code is under the [MIT license](../LICENSE). Windows, dependencies and optional weights have their own licenses.
 

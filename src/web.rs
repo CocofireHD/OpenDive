@@ -62,11 +62,11 @@ impl Site {
         let (path, key) = match self {
             Site::YouTube => ("results", "search_query"),
             Site::GitHub | Site::X => ("search", "q"),
-            _ => anyhow::bail!("Diese Website unterstützt noch keine direkte Suche."),
+            _ => anyhow::bail!("Direct search is unavailable on this site."),
         };
         ensure!(
             !query.trim().is_empty() && query.len() <= 400 && !query.chars().any(char::is_control),
-            "Suchbegriff fehlt oder ist zu lang."
+            "Missing or oversized query."
         );
         let mut url = reqwest::Url::parse(self.url())?.join(path)?;
         url.query_pairs_mut().append_pair(key, query);
@@ -111,7 +111,7 @@ fn navigate(destination: &str) -> Result<()> {
     } as isize;
     ensure!(
         status > 32,
-        "Windows konnte die Seite nicht öffnen (Fehler {status}). Prüfe den Standardbrowser."
+        "Windows could not open this page (error {status}). Check your default browser."
     );
     Ok(())
 }
