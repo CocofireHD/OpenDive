@@ -2,7 +2,7 @@
 use crate::{
     client::Shot,
     frame::{Codec, Sampler},
-    model::{Model, Provider},
+    model::Model,
     reading::Reader,
     target::Bounds,
 };
@@ -332,8 +332,7 @@ pub async fn answer(
     q: &str,
     images: bool,
 ) -> Result<String> {
-    let local = model
-        .filter(|m| m.provider == Provider::Ollama && !m.name.to_lowercase().contains("cloud"));
+    let local = model.filter(|m| m.local_context());
     let vision = images && local.is_some();
     let question = q.to_owned();
     let (rows, pictures) =

@@ -11,7 +11,7 @@ use opendive::{
     model::{self, PROVIDERS},
     target::{Target, cursor},
 };
-use opendive::{research, ui, web};
+use opendive::{privacy, research, ui, web};
 use session::{Event, Session, Task};
 use std::{
     ptr::null_mut,
@@ -53,10 +53,11 @@ impl App {
         self.background = None;
         self.sketch = None;
         self.last_sketch = None;
-        if self.work.working() || self.live.as_ref().is_some_and(|l| !l.typed) {
+        if privacy::active() || self.work.working() || self.live.as_ref().is_some_and(|l| !l.typed)
+        {
             self.work = Default::default();
         }
-        if self.live.as_ref().is_some_and(|l| !l.typed) {
+        if privacy::active() || self.live.as_ref().is_some_and(|l| !l.typed) {
             self.context.clear();
             self.questions = Default::default();
         }
@@ -72,6 +73,24 @@ impl App {
         }
         if self.panel.quick.take().is_some() {
             self.panel.refresh();
+        }
+        if privacy::active() {
+            self.panel.forget();
+            self.panel.preload();
+            // The one visible answer is the sole transient output after reset.
+            // If a timer cannot be installed, do not leave it on display.
+            if unsafe {
+                SetTimer(
+                    self.panel.main,
+                    ui::FORGET,
+                    opendive::settings::get().answer_seconds * 1000,
+                    None,
+                )
+            } == 0
+            {
+                self.panel.show("");
+                return;
+            }
         }
         self.panel.show(info);
     }
@@ -172,17 +191,18 @@ impl App {
                 Err(TryRecvError::Closed) => bail!("Zeichnung abgebrochen."),
             };
             self.sketch = None;
-            if self.live.as_ref().is_some_and(|l| {
-                l.template.model.as_ref().is_none_or(|m| {
-                    m.provider == model::Provider::Ollama
-                        && !m.name.to_lowercase().contains("cloud")
-                })
-            }) {
+            if self
+                .live
+                .as_ref()
+                .is_some_and(|l| l.template.model.as_ref().is_none_or(|m| m.local_context()))
+            {
                 self.context.remember(&d.title, &d.explanation);
             }
             self.answer(&d.explanation);
             self.panel.draw(&d);
-            self.last_sketch = Some(d);
+            if !privacy::active() || self.live.is_some() {
+                self.last_sketch = Some(d);
+            }
             return Ok(());
         }
         if self.running.is_some() {
@@ -475,11 +495,7 @@ impl App {
         let mut task = live.template.clone();
         task.continue_after &= plan.total == 1 && !plan.reading;
         task.preview_only |= plan.reading;
-        if task
-            .model
-            .as_ref()
-            .is_some_and(|m| m.provider == model::Provider::Ollama && !m.name.contains("cloud"))
-        {
+        if task.model.as_ref().is_some_and(|m| m.local_context()) {
             task.history = self.context.history(&instruction);
         }
         task.instruction = instruction;
@@ -758,10 +774,12 @@ impl App {
                             continue;
                         }
                         self.last_sketch = None;
-                        if live.template.model.as_ref().is_some_and(|model| {
-                            model.provider == model::Provider::Ollama
-                                && !model.name.contains("cloud")
-                        }) {
+                        if live
+                            .template
+                            .model
+                            .as_ref()
+                            .is_some_and(|model| model.local_context())
+                        {
                             live.requests = 0;
                         }
                         if live.flow.is_some()
@@ -914,7 +932,14 @@ impl App {
             return Ok(());
         }
         let p = &self.panel;
-        let instruction = p.instruction();
+        let instruction = if voice && privacy::active() {
+            String::new()
+        } else {
+            p.instruction()
+        };
+        if privacy::active() {
+            p.forget();
+        }
 
         ensure!(
             voice || !instruction.is_empty(),
@@ -1314,7 +1339,12 @@ impl App {
                 if self.live.as_ref().is_some_and(|l| l.typed) {
                     self.running = None;
                     self.live = None;
-                    self.panel.clear();
+                    if privacy::active() {
+                        self.reset("");
+                        self.panel.forget();
+                    } else {
+                        self.panel.clear();
+                    }
                     self.panel.quick = None;
                     self.panel.refresh();
                     unsafe {
@@ -1400,9 +1430,7 @@ impl App {
                 }
                 let detail = preview.action.describe();
                 if let Action::Answer { text } = &preview.action {
-                    if s.task.model.as_ref().is_some_and(|m| {
-                        m.provider == model::Provider::Ollama && !m.name.contains("cloud")
-                    }) {
+                    if s.task.model.as_ref().is_some_and(|m| m.local_context()) {
                         self.context.remember(&s.task.instruction, text);
                     }
                     if let Some(plan) = self.live.as_mut().and_then(|l| l.flow.as_mut())
@@ -1445,7 +1473,11 @@ impl App {
                         .map(|(_, s)| s.chars().take(100).collect())
                         .unwrap_or(detail);
                     self.panel.live(
-                        "Markiert · Zum Ausblenden klicken",
+                        if privacy::active() && s.task.model.is_some() {
+                            "Möglicher Treffer · Zum Ausblenden klicken"
+                        } else {
+                            "Markiert · Zum Ausblenden klicken"
+                        },
                         &transcript,
                         preview.point,
                     );
@@ -1665,6 +1697,19 @@ impl App {
                 STOP => self.reset("Gestoppt. Keine Aktion ausstehend."),
                 _ => {}
             },
+            WM_TIMER if msg.hwnd == self.panel.main && msg.wParam == ui::FORGET => {
+                if privacy::active()
+                    && self.live.is_none()
+                    && self.armed.is_none()
+                    && self.running.is_none()
+                    && self.background.is_none()
+                {
+                    self.panel.quick = None;
+                    self.panel.refresh();
+                    self.panel.forget();
+                    self.last_sketch = None;
+                }
+            }
             WM_TIMER if msg.hwnd == self.panel.main => self.check()?,
             session::WAKE => self.event()?,
             WM_KEYDOWN if msg.wParam == VK_ESCAPE as usize && self.last_sketch.is_some() => {
@@ -1677,6 +1722,10 @@ impl App {
                     && self.live.is_none()
                     && self.armed.is_none() =>
             unsafe {
+                if privacy::active() {
+                    self.panel.quick = None;
+                    self.panel.forget();
+                }
                 ShowWindow(self.panel.main, SW_MINIMIZE);
             },
             WM_KEYDOWN
@@ -1718,6 +1767,7 @@ fn app(local: Option<String>) -> Result<()> {
         app.panel.speak = false;
     }
     if !smoke {
+        app.panel.preload();
         opendive::browse::warm();
         if let Some(name) = local {
             app.panel.select_local(name);
@@ -1725,7 +1775,7 @@ fn app(local: Option<String>) -> Result<()> {
         std::thread::spawn(|| {
             let _ = opendive::speech::prepare_streaming();
         });
-        if app.panel.nano {
+        if app.panel.nano && (!privacy::active() || opendive::settings::get().preload) {
             // Load local weights in the background without opening the microphone.
             std::thread::spawn(|| {
                 let _ = opendive::transcribe::prepare();
@@ -1751,6 +1801,13 @@ fn app(local: Option<String>) -> Result<()> {
             app.panel.options(ui::GUIDE);
         }
         app.panel.choose(0);
+        if privacy::active() {
+            ensure!(
+                app.panel.research == research::Mode::Off,
+                "Private mode enabled web search"
+            );
+            app.panel.windows_only();
+        }
         app.arm(true)?;
         ensure!(
             app.armed
@@ -1769,7 +1826,22 @@ fn app(local: Option<String>) -> Result<()> {
         }
         app.arm(false)?;
         ensure!(app.armed.is_some(), "Could not arm");
+        app.context.remember("fixture", "private answer");
         app.reset("Smoke check complete");
+        if privacy::active() {
+            ensure!(
+                app.panel.instruction().is_empty()
+                    && app.context.recall("wiederhole deine antwort").is_none(),
+                "Private command survived reset"
+            );
+            app.handle(&MSG {
+                hwnd: app.panel.main,
+                message: WM_TIMER,
+                wParam: ui::FORGET,
+                ..Default::default()
+            })?;
+            ensure!(app.panel.is_empty(), "Expired panel retained text");
+        }
         ensure!(
             app.armed.is_none() && app.running.is_none(),
             "Did not cancel"
@@ -1822,12 +1894,13 @@ async fn main() {
         }
         return;
     }
+    privacy::initialize(std::env::args().skip(1));
     let local = if cfg!(feature = "desktop-test") || std::env::args().any(|a| a == "--smoke") {
         None
     } else {
         opendive::hardware::auto().await
     };
-    if let Err(e) = app(local) {
+    if let Err(e) = opendive::settings::load().and_then(|_| app(local)) {
         if std::env::args().any(|a| a == "--smoke") {
             eprintln!("{e:#}");
             std::process::exit(1);

@@ -191,6 +191,7 @@ impl Index {
 }
 
 async fn embed(http: &reqwest::Client, model: &str, input: Vec<String>) -> Result<Vec<Vec<f32>>> {
+    crate::privacy::require_connected()?;
     let body = serde_json::json!({"model":model,"input":input,"keep_alive":"10m",
         "options":{"num_gpu":0,"num_thread":6}});
     let mut response = http

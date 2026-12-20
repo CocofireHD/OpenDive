@@ -410,17 +410,21 @@ impl Work {
         mode: research::Mode,
     ) -> Result<()> {
         ensure!(text.len() <= 1100, "Bitte den Auftrag kürzer formulieren.");
+        if matches!(req, Request::Export) || request::export(text) {
+            ensure!(
+                !crate::privacy::active(),
+                "Dateiexport ist im Privatmodus ausgeschaltet."
+            );
+        }
         if let Request::Start(source) = req {
+            if !matches!(source, Source::Current) {
+                crate::privacy::require_connected()?;
+            }
             ensure!(
                 !matches!(source, Source::Research(_)) || mode != research::Mode::Off,
                 "Websuche ist ausgeschaltet."
             );
-            let model = model
-                .filter(|m| {
-                    m.provider == crate::model::Provider::Ollama
-                        && !m.name.to_lowercase().contains("cloud")
-                })
-                .cloned();
+            let model = model.filter(|m| m.local_context()).cloned();
             let mut job = Job {
                 brief: vec![text.to_owned()],
                 pages: vec![],

@@ -1394,6 +1394,13 @@ async fn main() -> Result<()> {
             println!("{reply} ({} ms)", now.elapsed().as_millis());
             Ok(())
         }
+        Some("private") => {
+            opendive::privacy::initialize(std::iter::empty());
+            opendive::model::benchmark_lookup(
+                args.get(1).map(|s| s.parse()).transpose()?.unwrap_or(3),
+            )
+            .await
+        }
         Some("shortcuts") => shortcuts(),
         Some("voice-fixture") => voice_fixture(&args[1..]),
         Some("replay") => replay(&args[1..]),
@@ -1443,7 +1450,7 @@ async fn main() -> Result<()> {
         }
         None | Some("cpu") => cpu(),
         _ => anyhow::bail!(
-            "usage: latency [web QUERY [OLLAMA_MODEL] | mic | speaker | flow-fixture ORDER | replay FILE... | voice-fixture ORDER CONFIRM | reuse | shortcuts | offline COUNT | desktop COUNT | indexed COUNT | external COUNT | speak | voice-check | cpu | lookup | ocr | window | model PROVIDER MODEL_ID | sample PROVIDER MODEL_ID]"
+            "usage: latency [private [ROUNDS] | web QUERY [OLLAMA_MODEL] | mic | speaker | flow-fixture ORDER | replay FILE... | voice-fixture ORDER CONFIRM | reuse | shortcuts | offline COUNT | desktop COUNT | indexed COUNT | external COUNT | speak | voice-check | cpu | lookup | ocr | window | model PROVIDER MODEL_ID | sample PROVIDER MODEL_ID]"
         ),
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "opendive"
-version = "0.8.4"
+version = "0.9.0"
 license = "MIT"
 edition = "2024"
 description = "Window-scoped vision assistant for Windows"

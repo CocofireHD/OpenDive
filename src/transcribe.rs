@@ -70,6 +70,28 @@ enum Engine {
     Full(crate::full_asr::Worker, usize),
 }
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+/// A private microphone session takes sole ownership of a prepared engine.
+/// It never publishes an engine that has processed microphone input.
+#[derive(Default)]
+pub(crate) struct FinalPass(Option<Engine>);
+
+impl FinalPass {
+    pub(crate) fn decode(&mut self, pcm: &[i16]) -> Result<String> {
+        if !crate::privacy::active() {
+            prepare()?;
+            return recognize(pcm);
+        }
+        if self.0.is_none() {
+            prepare()?;
+            self.0 = ENGINE
+                .lock()
+                .map_err(|_| anyhow::anyhow!("ASR nicht verfügbar"))?
+                .take();
+        }
+        recognize_with(&mut self.0, pcm)
+    }
+}
+
 pub fn prepare() -> Result<()> {
     let mut slot = ENGINE
         .lock()
@@ -150,13 +172,17 @@ pub fn prepare() -> Result<()> {
 }
 
 pub fn recognize(samples: &[i16]) -> Result<String> {
+    let mut slot = ENGINE
+        .lock()
+        .map_err(|_| anyhow::anyhow!("ASR nicht verfügbar"))?;
+    recognize_with(&mut slot, samples)
+}
+
+fn recognize_with(slot: &mut Option<Engine>, samples: &[i16]) -> Result<String> {
     ensure!(
         (320..=560000).contains(&samples.len()),
         "Bitte kürzer sprechen (max. 35 Sekunden)."
     );
-    let mut slot = ENGINE
-        .lock()
-        .map_err(|_| anyhow::anyhow!("ASR nicht verfügbar"))?;
     let nano = match slot.as_mut().context("Sprachmodell nicht bereit")? {
         Engine::Full(worker, _) => {
             let result = worker.recognize(samples);

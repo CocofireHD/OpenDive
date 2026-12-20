@@ -4,8 +4,11 @@ param()
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $destination = Join-Path $PSScriptRoot 'speech'
+$hasRuntime = (Test-Path -LiteralPath (Join-Path $destination 'runtime\bin\llama-server.exe') -PathType Leaf)
 if (Test-Path -LiteralPath $destination) {
-    throw 'The speech directory already exists. This helper only installs into a fresh source checkout.'
+    if (!$hasRuntime -or (Get-ChildItem -LiteralPath $destination -Force | Where-Object { $_.Name -ne 'runtime' })) {
+        throw 'The speech directory already contains other files. Nothing was replaced.'
+    }
 }
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ('OpenDive-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
@@ -26,7 +29,11 @@ try {
         Copy-Item -LiteralPath (Join-Path $stage "engine\vosk\$dll") -Destination $bundle
     }
     Copy-Item -LiteralPath (Join-Path $stage 'model\vosk-model-small-de-0.15') -Destination $bundle -Recurse
-    Copy-Item -LiteralPath $bundle -Destination $destination -Recurse
+    if ($hasRuntime) {
+        Get-ChildItem -LiteralPath $bundle | Copy-Item -Destination $destination -Recurse
+    } else {
+        Copy-Item -LiteralPath $bundle -Destination $destination -Recurse
+    }
     Write-Output "German speech recognition installed in $destination"
 } finally {
     $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\')

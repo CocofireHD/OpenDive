@@ -20,6 +20,7 @@ use windows_sys::{
     core::w,
 };
 
+pub const FORGET: usize = 72;
 pub const CONTROL: u32 = WM_APP + 1;
 pub const ARM: usize = 202;
 pub const FOLLOW: usize = 203;
@@ -434,7 +435,17 @@ unsafe extern "system" fn input_proc(
                 let mut r = RECT::default();
                 GetClientRect(h, &mut r);
                 r.left += px(3);
-                label(dc, r, "Computer steuern", (17, 400, 0xa6a6a6), MID);
+                label(
+                    dc,
+                    r,
+                    if crate::privacy::active() {
+                        "Privat · Computer steuern"
+                    } else {
+                        "Verbunden · Computer steuern"
+                    },
+                    (17, 400, 0xa6a6a6),
+                    MID,
+                );
                 if own {
                     ReleaseDC(h, dc);
                 }
@@ -471,6 +482,9 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: usize, lp: isize) ->
                             PostMessageW(h, WM_CLOSE, 0, 0);
                         }
                         MINIMIZE => {
+                            if crate::privacy::active() {
+                                PostMessageW(h, WM_TIMER, FORGET, 0);
+                            }
                             ShowWindow(h, SW_MINIMIZE);
                         }
                         _ => {
@@ -482,6 +496,11 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: usize, lp: isize) ->
                         InvalidateRect(h, null(), 0);
                     }
                     if id == EDIT && code == EN_CHANGE as usize {
+                        if crate::privacy::active() && GetWindowTextLengthW(lp as HWND) > 0 {
+                            // Do not keep extending the previous answer while typing.
+                            SetWindowTextW(GetDlgItem(h, STATUS as i32), w!(""));
+                            SetTimer(h, FORGET, 60_000, None);
+                        }
                         InvalidateRect(lp as HWND, null(), 1);
                     }
                     if id == URL && code == EN_CHANGE as usize {
@@ -695,6 +714,8 @@ pub struct Panel {
     pub mic_shortcut: Binding,
     pub quick: Option<crate::target::Target>,
     pub embed: bool,
+    private_weights: Option<std::path::PathBuf>,
+    standby: Option<crate::privacy::Standby>,
     models: Vec<String>,
     keys: Vec<String>,
 }
@@ -817,7 +838,7 @@ impl Panel {
                 SendMessageW(field, EM_SETLIMITTEXT, len, 0);
             }
             let base = std::env::var("OPENDIVE_BASE_URL").unwrap_or_default();
-            if !base.is_empty() {
+            if !crate::privacy::active() && !base.is_empty() {
                 SetWindowTextW(GetDlgItem(main, URL as i32), wide(&base).as_ptr());
             }
 
@@ -887,9 +908,15 @@ impl Panel {
                 mic_shortcut: Binding::Denied,
                 quick: None,
                 embed: false,
+                private_weights: if crate::privacy::active() && !cfg!(feature = "desktop-test") {
+                    crate::privacy::weights()?
+                } else {
+                    None
+                },
+                standby: None,
                 models: PROVIDERS
                     .map(|p| {
-                        if p == crate::model::Provider::Custom {
+                        if p == crate::model::Provider::Custom && !crate::privacy::active() {
                             std::env::var("OPENDIVE_MODEL").unwrap_or_default()
                         } else {
                             p.default_model().to_owned()
@@ -898,7 +925,11 @@ impl Panel {
                     .to_vec(),
                 keys: vec![String::new(); PROVIDERS.len()],
             };
+            p.standby = p.private_weights.clone().map(crate::privacy::Standby::new);
             p.choose(0);
+            if crate::privacy::active() {
+                SetWindowTextW(main, w!("OpenDive · Privat"));
+            }
             if visible {
                 ShowWindow(main, SW_SHOW);
                 UpdateWindow(main);
@@ -910,6 +941,47 @@ impl Panel {
     pub fn field(&self, id: usize) -> HWND {
         unsafe { GetDlgItem(self.main, id as i32) }
     }
+    pub fn preload(&self) {
+        if let Some(source) = &self.standby {
+            source.preload();
+        }
+    }
+    pub fn windows_only(&mut self) {
+        self.standby = None;
+        self.choose(0);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        [
+            self.field(EDIT),
+            self.field(TARGET),
+            self.field(STATUS),
+            self.bar,
+            self.picker,
+            self.drawing,
+        ]
+        .iter()
+        .all(|hwnd| text(*hwnd).is_empty())
+    }
+
+    pub fn forget(&self) {
+        unsafe {
+            KillTimer(self.main, FORGET);
+            self.clear();
+            for hwnd in [
+                self.field(EDIT),
+                self.field(TARGET),
+                self.bar,
+                self.picker,
+                self.drawing,
+            ] {
+                SetWindowTextW(hwnd, w!(""));
+            }
+            SendMessageW(self.field(EDIT), EM_EMPTYUNDOBUFFER, 0, 0);
+            self.status("");
+        }
+    }
+
     pub fn instruction(&self) -> String {
         text(self.field(EDIT)).trim().to_string()
     }
@@ -1005,6 +1077,13 @@ impl Panel {
         }
     }
     pub fn selected_model(&self) -> Result<Option<crate::model::Model>> {
+        if crate::privacy::active() {
+            ensure!(
+                self.choice == 0 && !self.embed && self.text_only,
+                "Privatmodus benötigt lokale Textverarbeitung."
+            );
+            return Ok(self.standby.clone().map(crate::model::Model::private));
+        }
         if self.choice == 0 {
             return Ok(None);
         }
@@ -1051,6 +1130,34 @@ impl Panel {
     pub fn options(&mut self, id: usize) {
         match id {
             SETTINGS => self.expanded = !self.expanded,
+            ENGINE if crate::privacy::active() => {
+                self.status("Privat · Websuche, externe Anbieter und Browse sind deaktiviert.");
+                return;
+            }
+            PROVIDER if crate::privacy::active() => {
+                if self.private_weights.is_none() {
+                    self.status(
+                        "Privat · Windows lokal. Für KI OPENDIVE_GGUF und llama.cpp einrichten.",
+                    );
+                    return;
+                }
+                if let Some(i) = self.menu(
+                    id,
+                    &["Windows lokal", "llama.cpp · Privat"],
+                    usize::from(self.standby.is_some()),
+                ) {
+                    if i == 0 {
+                        self.standby = None;
+                    } else if self.standby.is_none() {
+                        self.standby = self
+                            .private_weights
+                            .clone()
+                            .map(crate::privacy::Standby::new);
+                        self.preload();
+                    }
+                }
+            }
+            FORMAT if crate::privacy::active() => return,
             ENGINE => {
                 if crate::research::Mode::offline() {
                     self.status("Websuche ist durch OPENDIVE_OFFLINE=1 deaktiviert.");
@@ -1214,7 +1321,9 @@ impl Panel {
             };
             set(
                 PROVIDER,
-                if self.embed {
+                if self.standby.is_some() {
+                    "Privat · llama.cpp"
+                } else if self.embed {
                     "Ollama + OCR"
                 } else if self.choice == 0 {
                     "Windows lokal"
@@ -1222,7 +1331,11 @@ impl Panel {
                     PROVIDERS[self.choice - 1].label()
                 },
             );
-            set(ENGINE, &format!("Web · {}", self.research.label()));
+            if crate::privacy::active() {
+                set(ENGINE, "Privat · Web aus");
+            } else {
+                set(ENGINE, &format!("Web · {}", self.research.label()));
+            }
             set(
                 ACT,
                 if self.mode == AUTO {
@@ -1298,14 +1411,14 @@ impl Panel {
             place(MINIMIZE, 458, 8, 36, 36, full);
             if full {
                 place(EDIT, 31, 71, 346, 26, true);
-                place(SEARCH, 390, 63, 40, 40, true);
+                place(SEARCH, 390, 63, 40, 40, !crate::privacy::active());
                 place(SETTINGS, 416, 8, 36, 36, true);
                 place(CLOSE, 500, 8, 36, 36, true);
                 place(ARM, 436, 62, 42, 42, true);
                 place(VOICE, 485, 62, 42, 42, true);
             } else {
                 place(EDIT, 23, 18, 295, 26, true);
-                place(SEARCH, 328, 10, 40, 40, true);
+                place(SEARCH, 328, 10, 40, 40, !crate::privacy::active());
                 place(SETTINGS, 371, 12, 36, 36, true);
                 place(VOICE, 411, 10, 40, 40, true);
                 place(ARM, 456, 10, 40, 40, true);
@@ -1358,6 +1471,8 @@ impl Panel {
             );
             let hint = if cfg!(feature = "desktop-test") {
                 "Testaufnahme · Leerer Editor → hallo welt → Rechner"
+            } else if crate::privacy::active() {
+                "Privat · Sitzung nur im RAM. Esc beendet und löscht den Kontext."
             } else if self.embed {
                 "Lokale Textsuche mit Ollama"
             } else if self.choice == 1 && self.text_only {

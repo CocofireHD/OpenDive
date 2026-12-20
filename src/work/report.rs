@@ -293,6 +293,7 @@ pub(super) fn write_new(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
 }
 
 pub(super) fn save(brief: &[String], pages: &[Page], a: &Answer) -> Result<String> {
+    crate::privacy::require_connected()?;
     let (bytes, charted) = workbook(brief, pages, a)?;
     let path = write_new(&documents()?, &bytes)?;
     let note = if charted {

@@ -26,10 +26,11 @@ impl Live {
             && self.flow.is_none()
             && !self.template.preview_only
             && self.speaking.is_none()
-            && self.template.model.as_ref().is_none_or(|m| {
-                m.provider == crate::model::Provider::Ollama
-                    && !m.name.to_lowercase().contains("cloud")
-            })
+            && self
+                .template
+                .model
+                .as_ref()
+                .is_none_or(|m| m.local_context())
     }
 }
 pub fn crosses_focus_change(started: Instant, changed: Option<Instant>) -> bool {

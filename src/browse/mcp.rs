@@ -10,6 +10,9 @@ use tokio::{
 };
 
 pub(super) fn binary() -> Option<PathBuf> {
+    if crate::privacy::active() {
+        return None;
+    }
     let exe = match std::env::var_os("OPENDIVE_BROWSE") {
         Some(path) => PathBuf::from(path),
         None => PathBuf::from(std::env::var_os("USERPROFILE")?).join(".local/bin/browse.exe"),
@@ -131,6 +134,7 @@ pub(super) async fn call(name: &'static str, arguments: Value) -> Result<Value> 
     if let Ok(result) = SIMULATE.try_with(|f| f(name, &arguments)) {
         return result;
     }
+    crate::privacy::require_connected()?;
     let mut slot = CONNECTION.lock().await;
     // Taking ownership ensures cancellation drops a half-read connection.
     let mut client = match slot.take() {

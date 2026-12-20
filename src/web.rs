@@ -73,6 +73,7 @@ impl Site {
         Ok(url)
     }
     pub fn search(self, query: &str) -> Result<()> {
+        crate::privacy::require_connected()?;
         navigate(self.search_url(query)?.as_str())
     }
 }

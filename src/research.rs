@@ -28,7 +28,7 @@ impl Mode {
         )
     }
     pub fn offline() -> bool {
-        std::env::var("OPENDIVE_OFFLINE").is_ok_and(|v| v == "1")
+        crate::privacy::active() || std::env::var("OPENDIVE_OFFLINE").is_ok_and(|v| v == "1")
     }
     pub fn load() -> Self {
         if Self::offline() {

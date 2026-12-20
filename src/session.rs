@@ -400,6 +400,17 @@ async fn shortcut(
         }
         anyhow::bail!("Keinen steuerbaren Player im aktiven Fenster gefunden.");
     }
+    if let Some(label) = crate::settings::get().label(name, explicit && guide) {
+        // Match literal label text only. Never feed an alias back through the
+        // task parser or let the configured string become a click or input.
+        let point = named(target, label).await?;
+        return Ok(Some(Proposal::at(
+            point,
+            true,
+            format!("Windows · {label}"),
+            Proof::Name(label.into()),
+        )));
+    }
     if explicit && let Some(query) = name.strip_prefix("tab ") {
         let tab = crate::controls::tab(target, query).await?;
         return Ok(Some(Proposal::at(
@@ -468,7 +479,7 @@ async fn shortcut(
                 return Ok(Some(Proposal::at(
                     c.center,
                     true,
-                    format!("{} · {}", model.provider.label(), c.name),
+                    format!("{} · {}", model.destination(), c.name),
                     Proof::Control(c),
                 )));
             }
@@ -549,7 +560,7 @@ async fn run(
                 out.send(Event::Guidance(
                     format!(
                         "{} · Anfrage {n} von {}",
-                        model.provider.label(),
+                        model.destination(),
                         if task.continue_after { LIMIT } else { 1 }
                     ),
                     "Warte auf Antwort. Maus bewegen zum Abbrechen.".into(),

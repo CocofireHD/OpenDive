@@ -1,7 +1,7 @@
 # Run from a checkout or next to the release binaries. No models are downloaded.
 [CmdletBinding()]
 param(
-    [ValidateSet('App','Benchmark','Indexed','External','VoiceBenchmark','Smoke')]
+    [ValidateSet('App','Connected','Benchmark','Indexed','External','VoiceBenchmark','Smoke')]
     [string] $Mode = 'App',
     [ValidateRange(1,1000)][int] $Count = 60,
     [ValidateRange(1024,65535)][int] $Port = 11556,
@@ -15,8 +15,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $root 'opendive.exe'))) {
 }
 $app = Join-Path $root 'opendive.exe'
 $bench = Join-Path $root 'latency.exe'
-$exe = if ($Mode -in 'App','Smoke') { $app } else { $bench }
+$exe = if ($Mode -in 'App','Connected','Smoke') { $app } else { $bench }
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing $exe. Build with cargo build --release --locked or place the script beside the executables." }
+if ($Mode -in 'App','Connected','Smoke') {
+    $runMode = @{ App = '--private'; Connected = '--connected'; Smoke = '--smoke' }
+    & $app $runMode[$Mode] | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "OpenDive exited with code $LASTEXITCODE" }
+    return
+}
 $ollama = (Get-Command ollama.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $base = "http://127.0.0.1:$Port"
 $model = 'opendive-embed'
@@ -72,8 +78,6 @@ try {
         'Indexed' { & $bench indexed $Count }
         'External' { & $bench external $Count }
         'VoiceBenchmark' { & $bench speak }
-        'Smoke' { & $app --smoke | Out-Null }
-        'App' { & $app | Out-Null }
     }
     if ($LASTEXITCODE -ne 0) { throw "Opendive exited with code $LASTEXITCODE" }
 } finally {

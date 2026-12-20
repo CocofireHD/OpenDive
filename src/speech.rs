@@ -635,11 +635,12 @@ fn listen(
         std::thread::Builder::new()
             .name("opendive-final-asr".into())
             .spawn(move || {
+                let mut pass = crate::transcribe::FinalPass::default();
                 for u in queue {
                     // Every actionable utterance goes through the selected
                     // final model, including short playback and scroll commands.
-                    let decoded = crate::transcribe::prepare()
-                        .and_then(|_| crate::transcribe::recognize(&u.pcm))
+                    let decoded = pass
+                        .decode(&u.pcm)
                         .map(|s| resolve_transcript(&u.words, &s));
                     if results
                         .send((u.epoch, u.started, u.ended, decoded))
@@ -647,6 +648,10 @@ fn listen(
                     {
                         break;
                     }
+                }
+                drop(pass);
+                if crate::privacy::active() && crate::settings::get().preload {
+                    let _ = crate::transcribe::prepare();
                 }
             })?;
     }
@@ -656,7 +661,9 @@ fn listen(
     let mut last = Instant::now();
     let mut captured = start - Duration::from_millis(40);
     let mut activity = start;
-    while activity.elapsed() < Duration::from_secs(600) && stop.try_recv().is_err() {
+    while activity.elapsed() < Duration::from_secs(crate::settings::get().voice_idle_seconds)
+        && stop.try_recv().is_err()
+    {
         if let Ok(phrase) = replies.try_recv() {
             drop(mic);
             let stopped = std::cell::Cell::new(false);
