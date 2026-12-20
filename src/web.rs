@@ -215,7 +215,7 @@ impl Opening {
     pub fn poll(&mut self) -> Result<Option<Target>> {
         ensure!(
             Instant::now() < self.until,
-            "{} an den Browser übergeben. Aktiven Tab konnte ich nicht prüfen.",
+            "Sent {} to the browser. Could not verify the active tab.",
             self.site.name()
         );
         let target = self.site.active().filter(|t| {

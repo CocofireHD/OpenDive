@@ -194,7 +194,7 @@ impl Rename {
             ensure!(found.is_none(), "Multiple matching files on the desktop.");
             found = Some(path);
         }
-        found.with_context(|| format!("„{}“ auf dem Desktop nicht gefunden.", self.source))
+        found.with_context(|| format!("Could not find “{}” on the desktop.", self.source))
     }
 
     fn rename(&self, path: &Path, name: &str) -> Result<String> {
@@ -215,11 +215,11 @@ impl Rename {
         // created after the lookup. Both names are in the same directory.
         ensure!(
             unsafe { MoveFileW(wide(path).as_ptr(), wide(&dest).as_ptr()) } != 0,
-            "Umbenennen fehlgeschlagen. {}",
+            "Rename failed. {}",
             std::io::Error::last_os_error()
         );
         Ok(format!(
-            "Umbenannt in „{}“.",
+            "Renamed to “{}”.",
             dest.file_name().unwrap_or_default().to_string_lossy()
         ))
     }

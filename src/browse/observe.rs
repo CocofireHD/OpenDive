@@ -200,7 +200,7 @@ pub(crate) async fn current(target: Target, limit: usize, video: bool) -> Result
         .await??
     };
     target.check()?;
-    ensure!(window_title(target) == name, "Fensterinhalt gewechselt.");
+    ensure!(window_title(target) == name, "Window contents changed.");
     ensure!(
         !rows.is_empty(),
         "No readable entries. Open the page and share the tab in Browse."

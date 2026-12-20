@@ -487,15 +487,14 @@ async fn shortcut(
         return Ok(None);
     }
     let obs = current(target, cache).await?;
-    let i = hint(name, &obs.labels)?
-        .with_context(||{
-            let query:String=name.chars().take(55).collect();
-            if explicit {
-                format!("„{query}“ ist in diesem Fenster nicht sichtbar. Nenne die Beschriftung des Elements.")
-            } else {
-                format!("Couldn’t find “{query}”. Try “Open YouTube” or “Click Help”.")
-            }
-        })?;
+    let i = hint(name, &obs.labels)?.with_context(|| {
+        let query: String = name.chars().take(55).collect();
+        if explicit {
+            format!("“{query}” is not visible in this window. Say the control’s label.")
+        } else {
+            format!("Couldn’t find “{query}”. Try “Open YouTube” or “Click Help”.")
+        }
+    })?;
     let label = &obs.labels[i];
     let exact = label.text.to_lowercase() == name.to_lowercase();
     local::recheck(target.hwnd, &obs, label.center)?;
@@ -557,7 +556,7 @@ async fn run(
             let progress = |n: usize| {
                 out.send(Event::Guidance(
                     format!(
-                        "{} · Anfrage {n} von {}",
+                        "{} · Request {n} of {}",
                         model.destination(),
                         if task.continue_after { LIMIT } else { 1 }
                     ),

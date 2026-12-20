@@ -836,7 +836,7 @@ mod tests {
 }
 // An optional language model can untangle a goal whose source and destination
 // occur inside a sentence. Only the user's spoken text goes into this request.
-pub const SYSTEM: &str = r#"Convert the user goal into a short Windows plan. Only use app IDs from allowed_apps, never infer other apps. Return exactly one JSON object. No commentary. For reading info from the currently selected app into the Windows editor use {"steps":[{"read":"Fasse den sichtbaren Text in einem Satz zusammen"},{"focus":"notepad"},{"insert":true}]}. If the source was named, focus it first. Operations: {"focus":"firefox"} for an explicitly named app, {"read":"short instruction for reading current window only"} to get a short answer, {"insert":true} to put the last answer in notepad only if explicitly requested, {"click":"visible navigation label"}, {"scroll":"up"} or {"scroll":"down"}, {"dictate":"literal words from the user"}. Do not start shells, run commands, submit, send, purchase, delete, change permissions or handle secrets. If impossible or ambiguous return {"steps":[]}. 6 operations maximum."#;
+pub const SYSTEM: &str = r#"Convert the user goal into a short Windows plan. Only use app IDs from allowed_apps, never infer other apps. Return exactly one JSON object. No commentary. For reading info from the currently selected app into the Windows editor use {"steps":[{"read":"Summarize the visible text in one sentence"},{"focus":"notepad"},{"insert":true}]}. If the source was named, focus it first. Operations: {"focus":"firefox"} for an explicitly named app, {"read":"short instruction for reading current window only"} to get a short answer, {"insert":true} to put the last answer in notepad only if explicitly requested, {"click":"visible navigation label"}, {"scroll":"up"} or {"scroll":"down"}, {"dictate":"literal words from the user"}. Do not start shells, run commands, submit, send, purchase, delete, change permissions or handle secrets. If impossible or ambiguous return {"steps":[]}. 6 operations maximum."#;
 
 pub fn allowed(text: &str) -> Vec<String> {
     let mut ids = Vec::new();
@@ -917,10 +917,10 @@ pub fn validate(text: &str, raw: &str) -> Result<VecDeque<Step>> {
         Dictate(String),
     }
     let Plan { steps } = serde_json::from_str(raw)
-        .map_err(|_| anyhow::anyhow!("Anbieter lieferte keinen gültigen Ablauf."))?;
+        .map_err(|_| anyhow::anyhow!("The provider returned an invalid plan."))?;
     ensure!(
         (1..=6).contains(&steps.len()),
-        "Bitte Quelle und Ziel genauer nennen."
+        "Specify the source and destination."
     );
     let names = allowed(text);
     let mut output = VecDeque::new();
@@ -929,14 +929,17 @@ pub fn validate(text: &str, raw: &str) -> Result<VecDeque<Step>> {
     for op in steps {
         let step = match op {
             Op::Focus(id) => {
-                ensure!(names.contains(&id), "App wurde im Auftrag nicht genannt.");
+                ensure!(
+                    names.contains(&id),
+                    "This app was not named in your request."
+                );
                 selected.clone_from(&id);
                 Step::Switch(id)
             }
             Op::Read(t) => {
                 ensure!(
                     !t.trim().is_empty() && t.len() <= 512 && !t.chars().any(char::is_control),
-                    "Unbekannte Lesefrage."
+                    "Invalid reading request."
                 );
                 read = true;
                 Step::Read(t)
@@ -987,7 +990,7 @@ pub fn validate(text: &str, raw: &str) -> Result<VecDeque<Step>> {
             {
                 Step::Task(insert(&t)?)
             }
-            _ => bail!("Plan enthält eine unklare Aktion. Bitte genauer formulieren."),
+            _ => bail!("The plan contains an ambiguous action. Please be more specific."),
         };
         output.push_back(step);
     }
@@ -995,7 +998,7 @@ pub fn validate(text: &str, raw: &str) -> Result<VecDeque<Step>> {
         names.iter().all(|id| output
             .iter()
             .any(|s| matches!(s,Step::Switch(name) if id==name))),
-        "Im Plan fehlt eine genannte App."
+        "The plan left out an app you named."
     );
     Ok(output)
 }

@@ -358,8 +358,8 @@ impl Model {
         body["grammar"] = json!(id_grammar(&lines));
         body["max_tokens"] = json!(12);
         let reply = self.request(http, body, |_| {}).await?;
-        let id: Option<usize> = serde_json::from_str(self.provider.raw(&reply)?)
-            .context("Ungültige Steuerelement-ID")?;
+        let id: Option<usize> =
+            serde_json::from_str(self.provider.raw(&reply)?).context("Invalid control ID")?;
         Ok(id.filter(|i| lines.iter().any(|(n, _)| n == i)))
     }
 
@@ -399,7 +399,7 @@ impl Model {
         let (action, id) = parse_label(self.provider.raw(&v)?, labels.len())?;
         ensure!(
             id.is_none_or(|i| rows.iter().any(|(n, _)| *n == i)),
-            "Unbekannte Auswahl. Bitte erneut versuchen."
+            "Unknown selection. Try again."
         );
         Ok((action, id))
     }
@@ -660,7 +660,7 @@ fn custom_endpoint(raw: &str) -> Result<String> {
             && url.password().is_none()
             && url.query().is_none()
             && url.fragment().is_none(),
-        "Keine Zugangsdaten, Parameter oder Fragmente in der URL verwenden."
+        "Remove credentials, query parameters and fragments from the URL."
     );
     let mut path = url.path().trim_end_matches('/').to_owned();
     if path.is_empty() {
@@ -684,18 +684,15 @@ fn parse_label(raw: &str, count: usize) -> Result<(Action, Option<usize>)> {
         Answer { text: String },
     }
     let choice: Choice =
-        serde_json::from_str(raw.trim()).context("Ungültige Textantwort des Modells.")?;
+        serde_json::from_str(raw.trim()).context("Invalid text reply from the model.")?;
     let (a, id) = match choice {
         Choice::Click { id } => (Action::Click { x: 0, y: 0 }, id),
         Choice::Point { id } => (Action::Point { x: 0, y: 0 }, id),
         Choice::Answer { text } => {
-            ensure!(!text.is_empty(), "Leere Antwort");
+            ensure!(!text.is_empty(), "Empty reply");
             return Ok((Action::parse(raw)?, None));
         }
     };
-    ensure!(
-        id < count,
-        "Das Modell hat eine unbekannte Zeile ausgewählt."
-    );
+    ensure!(id < count, "The model picked an unknown row.");
     Ok((a, Some(id)))
 }

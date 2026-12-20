@@ -124,11 +124,11 @@ pub fn requested(raw: &str) -> Option<Scope> {
     let after = words.get(i + 1).copied().unwrap_or("");
     for w in [before, after] {
         match w {
-            "linken" | "links" | "linker" => return Some(Scope::Left),
-            "rechten" | "rechts" | "rechter" => return Some(Scope::Right),
-            "ersten" | "eins" | "erster" => return Some(Scope::Index(1)),
-            "zweiten" | "zwei" | "zweiter" => return Some(Scope::Index(2)),
-            "dritten" | "drei" | "dritter" => return Some(Scope::Index(3)),
+            "left" | "linken" | "links" | "linker" => return Some(Scope::Left),
+            "right" | "rechten" | "rechts" | "rechter" => return Some(Scope::Right),
+            "first" | "ersten" | "eins" | "erster" => return Some(Scope::Index(1)),
+            "second" | "zweiten" | "zwei" | "zweiter" => return Some(Scope::Index(2)),
+            "third" | "dritten" | "drei" | "dritter" => return Some(Scope::Index(3)),
             _ => {
                 if let Ok(n) = w.parse::<usize>() {
                     return Some(Scope::Index(n));
