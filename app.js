@@ -51,7 +51,6 @@ $('#copy').addEventListener('click', async event => {
   setTimeout(() => { button.textContent = 'Copy commands'; }, 2600);
 });
 
-$('#watch').href = '#film';
 $('#watch').addEventListener('click', () => {
   $('video').play().catch(() => { $('video').focus(); });
 });

@@ -9,7 +9,7 @@ button{color:inherit;cursor:pointer;background:none;font:inherit;border:0}
 header{background:linear-gradient(180deg,#f8fbff 12%,#f2f7ff 42%,#c7e4ff 100%)}
 nav,.links,.brand,.actions,.button,footer,.terminal>div,.models,.state,.eyebrow,.repo{display:flex;align-items:center}
 nav{height:92px;justify-content:space-between;font-size:15px;font-weight:700}
-.brand{font-size:25px;letter-spacing:-.06em;font-weight:800;gap:7px}
+.brand{font-size:25px;letter-spacing:-.045em;font-weight:800;gap:7px}
 .links,.actions,footer,.eyebrow{justify-content:center}
 .links{gap:44px}
 nav a:hover,footer a:hover{color:var(--blue)}
@@ -20,7 +20,7 @@ nav a:hover,footer a:hover{color:var(--blue)}
 canvas{position:absolute;inset:auto 0 0;width:100%;height:65%;pointer-events:none}
 .eyebrow{font-size:13px;font-weight:800;color:#1748d8;letter-spacing:.11em;text-transform:uppercase;gap:12px}
 .dot{width:9px;height:9px;border-radius:50%;background:#167dfa;box-shadow:0 0 0 5px #3c96fc1c}
-h1,h2{font-weight:800;line-height:.99;letter-spacing:-.078em}
+h1,h2{font-weight:800;line-height:.99;letter-spacing:-.055em}
 h1{font-size:clamp(60px,8.35vw,126px);margin:28px auto 30px}
 em{font-style:normal;background:linear-gradient(100deg,#134fe5,#5045eb 52%,#008fbf);color:transparent;background-clip:text}
 .intro,p:not(.eyebrow){color:var(--muted);font-size:clamp(17px,1.44vw,21px);line-height:1.6;letter-spacing:-.021em}
@@ -30,7 +30,7 @@ kbd{font:600 .82em "Cascadia Mono",monospace;background:#ffffffa8;padding:1px 5p
 .button:hover{transform:translateY(-3px)}
 .button.light{background:#ffffffeb;color:var(--ink)}
 small{font-size:13px;font-weight:600;color:#5a6980}
-.bar{margin:clamp(68px,10vh,120px) auto 0;display:block;width:min(660px,100%);height:auto;box-shadow:0 26px 56px #0f326645,0 6px 12px #20348b30;border-radius:999px}
+.bar{margin:clamp(54px,8vh,104px) auto 0;display:block;width:min(660px,100%);height:auto;box-shadow:0 26px 56px #0f326645,0 6px 12px #20348b30;border-radius:999px}
 .split{display:grid;grid-template-columns: .88fr 1.12fr;gap:clamp(42px,6vw,104px);align-items:center;padding:124px 0}
 .split>*{min-width:0}
 section .eyebrow{justify-content:flex-start}
