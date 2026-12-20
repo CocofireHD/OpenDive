@@ -97,10 +97,21 @@ impl Control {
         self.video.is_some()
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    All,
+    Text,
+    Videos,
+    Buttons,
+    Tabs,
+}
+
 pub async fn snapshot(t: Target, videos: bool) -> Result<Vec<Control>> {
     tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        tokio::task::spawn_blocking(move || scan(t, videos, false)),
+        tokio::task::spawn_blocking(move || {
+            scan(t, if videos { Scope::Videos } else { Scope::All })
+        }),
     )
     .await??
 }
@@ -120,19 +131,74 @@ pub async fn ordinal(t: Target, s: Selector) -> Result<Control> {
         tokio::time::sleep(std::time::Duration::from_millis(320)).await;
     }
     anyhow::bail!(if s.role == "video" {
-        "Kein passender YouTube-Videolink sichtbar. Prüfe die Seite oder die Cookie-Abfrage."
+        "No matching YouTube video link visible. Check the page and cookie prompt."
     } else {
-        "Zu wenige passende Elemente sichtbar. Scrolle zur gewünschten Stelle."
+        "Too few matches in view. Scroll to the target."
     })
 }
 pub async fn buttons(t: Target) -> Result<Vec<Control>> {
     tokio::time::timeout(
         std::time::Duration::from_millis(650),
-        tokio::task::spawn_blocking(move || scan(t, false, true)),
+        tokio::task::spawn_blocking(move || scan(t, Scope::Buttons)),
     )
     .await??
 }
-fn scan(t: Target, videos: bool, buttons: bool) -> Result<Vec<Control>> {
+pub async fn tab(t: Target, query: &str) -> Result<Control> {
+    let list = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || scan(t, Scope::Tabs)),
+    )
+    .await???;
+    select_tab(&list, query).cloned()
+}
+
+fn select_tab<'a>(list: &'a [Control], query: &str) -> Result<&'a Control> {
+    let query = crate::voice::clean(query);
+    ensure!(!query.is_empty(), "Missing tab title.");
+    let mut tabs = list.iter().filter(|c| c.role == "tab");
+    if !query.contains(' ') {
+        let numbers = [
+            "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn",
+        ];
+        if let Some(index) = numbers
+            .iter()
+            .position(|v| *v == query)
+            .or_else(|| selector(&format!("tab {query}")).map(|s| s.index))
+        {
+            return tabs.nth(index).context("This tab is hidden.");
+        }
+        ensure!(
+            !query.chars().all(|c| c.is_ascii_digit()),
+            "Invalid tab number."
+        );
+    }
+    let names = tabs
+        .map(|t| (t, crate::voice::clean(&t.name)))
+        .collect::<Vec<_>>();
+    let exact = names.iter().any(|(_, name)| name == &query);
+    let mut hits = names.iter().filter(|(_, name)| {
+        if exact {
+            name == &query
+        } else {
+            query.chars().count() >= 3 && format!(" {name} ").contains(&format!(" {query} "))
+        }
+    });
+    let found = hits.next().context("No visible tab with this title.")?;
+    ensure!(
+        hits.next().is_none(),
+        "Multiple matching tabs. Specify a position or the exact title."
+    );
+    Ok(found.0)
+}
+
+pub(crate) fn visible_text(t: Target) -> Result<Vec<Control>> {
+    scan(t, Scope::Text)
+}
+
+fn scan(t: Target, scope: Scope) -> Result<Vec<Control>> {
+    let videos = scope == Scope::Videos;
+    let browser_tabs = scope == Scope::Tabs && crate::web::is_browser(t.hwnd);
+    let mut documents = Vec::new();
     t.check()?;
     let lookup = Lookup::new()?;
     let api = &lookup.api;
@@ -152,12 +218,16 @@ fn scan(t: Target, videos: bool, buttons: bool) -> Result<Vec<Control>> {
         let condition = |kind: UIA_CONTROLTYPE_ID| {
             api.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))
         };
-        let mut filter = condition(if buttons {
-            UIA_ButtonControlTypeId
-        } else {
-            roles[0].0
+        let mut filter = condition(match scope {
+            Scope::Text => UIA_TextControlTypeId,
+            Scope::Buttons => UIA_ButtonControlTypeId,
+            Scope::Tabs => UIA_TabItemControlTypeId,
+            _ => roles[0].0,
         })?;
-        if !videos && !buttons {
+        if browser_tabs {
+            filter = api.CreateOrCondition(&filter, &condition(UIA_DocumentControlTypeId)?)?;
+        }
+        if scope == Scope::All {
             for (k, _) in &roles[1..] {
                 filter = api.CreateOrCondition(&filter, &condition(*k)?)?;
             }
@@ -195,23 +265,38 @@ fn scan(t: Target, videos: bool, buttons: bool) -> Result<Vec<Control>> {
             &api.CreateAndCondition(&filter, &visible)?,
             &cache,
         )?;
+        if scope == Scope::Tabs {
+            ensure!(found.Length()? <= 500, "Too many tabs for a unique match.");
+        }
         for i in 0..found.Length()?.min(500) {
+            // A web page can expose its own ARIA tabs. Exclude the document
+            // area from browser tab selection, including embedded documents.
+            if browser_tabs {
+                let el = found.GetElement(i)?;
+                if el.CachedControlType()? == UIA_DocumentControlTypeId {
+                    documents.push(el.CachedBoundingRectangle()?);
+                    continue;
+                }
+            }
             let read = || -> Result<Control> {
                 let e = found.GetElement(i)?;
                 ensure!(e.CachedIsEnabled()?.as_bool() && !e.CachedIsPassword()?.as_bool());
                 let b = e.CachedBoundingRectangle()?;
                 ensure!(b.right > b.left && b.bottom > b.top);
-                let center = (
-                    b.left + (b.right - b.left) / 2,
-                    b.top + (b.bottom - b.top) / 2,
-                );
+                // Match Lookup::select_tab even for odd-width tabs on monitors
+                // to the left of the primary screen (negative coordinates).
+                let center = (b.left.midpoint(b.right), b.top.midpoint(b.bottom));
                 ensure!(t.bounds.contains(center));
                 let kind = e.CachedControlType()?;
-                let role = roles
-                    .iter()
-                    .find(|r| r.0 == kind)
-                    .context("Unknown role")?
-                    .1;
+                let role = if scope == Scope::Text {
+                    "text"
+                } else {
+                    roles
+                        .iter()
+                        .find(|r| r.0 == kind)
+                        .context("Unknown role")?
+                        .1
+                };
                 let name = e
                     .CachedName()?
                     .to_string()
@@ -249,6 +334,11 @@ fn scan(t: Target, videos: bool, buttons: bool) -> Result<Vec<Control>> {
         }
     }
     t.check()?;
+    items.retain(|c| {
+        !documents.iter().any(|b| {
+            (b.left..b.right).contains(&c.center.0) && (b.top..b.bottom).contains(&c.center.1)
+        })
+    });
     items.sort_by_key(|c| (c.center.1, c.center.0));
     // Align adjacent titles of slightly different heights in a visual row.
     let mut start = 0;
@@ -265,6 +355,32 @@ fn scan(t: Target, videos: bool, buttons: bool) -> Result<Vec<Control>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tabs_only_by_title_or_position() {
+        let mut list = [
+            ("button", "GitHub"),
+            ("tab", "GitHub – Issue 42"),
+            ("tab", "YouTube"),
+            ("tab", "Music | YouTube"),
+        ]
+        .map(|(role, name)| Control {
+            role,
+            name: name.into(),
+            center: (0, 0),
+            video: None,
+        });
+        assert_eq!(select_tab(&list, "github").unwrap(), &list[1]);
+        assert_eq!(select_tab(&list, "issue 42").unwrap(), &list[1]);
+        assert_eq!(select_tab(&list, "youtube").unwrap(), &list[2]);
+        for w in ["zweiten", "2", "zwei"] {
+            assert_eq!(select_tab(&list, w).unwrap(), &list[2]);
+        }
+        for w in ["0", "4", "50", "51", "git", ""] {
+            assert!(select_tab(&list, w).is_err());
+        }
+        list[2].name = "News | YouTube".into();
+        assert!(select_tab(&list, "youtube").is_err());
+    }
     #[test]
     fn mixed_roles() {
         let list = ["button", "link", "button", "link", "tab"].map(|role| Control {

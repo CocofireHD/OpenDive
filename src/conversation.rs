@@ -70,7 +70,10 @@ impl Conversation {
         }
         let s = text.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
         match s.as_str() {
-            "was war das ergebnis"
+            "what was the last result"
+            | "what was the result"
+            | "repeat the result"
+            | "was war das ergebnis"
             | "was war das letzte ergebnis"
             | "wie war das ergebnis"
             | "was war das ergebnis nochmal"
@@ -78,8 +81,11 @@ impl Conversation {
             | "wiederhole das ergebnis" => self
                 .value
                 .as_ref()
-                .map(|n| format!("Das letzte Ergebnis war {n}.")),
-            "wiederhole deine antwort"
+                .map(|n| format!("The last result was {n}.")),
+            "repeat your answer"
+            | "say that again"
+            | "what did you say"
+            | "wiederhole deine antwort"
             | "sag das nochmal"
             | "was hast du gesagt"
             | "wiederhole die letzte antwort" => self.turns.back().map(|(_, a)| a.clone()),
@@ -91,7 +97,13 @@ impl Conversation {
         let follow = words.split_whitespace().any(|w| {
             matches!(
                 w,
-                "davon"
+                "it" | "that"
+                    | "previous"
+                    | "again"
+                    | "shorter"
+                    | "longer"
+                    | "why"
+                    | "davon"
                     | "dazu"
                     | "dort"
                     | "darüber"
@@ -125,7 +137,7 @@ impl Conversation {
         self.turns
             .iter()
             .map(|(q, a)| Action::Answer {
-                text: format!("Frage: {q}\nAntwort: {a}"),
+                text: format!("Question: {q}\nAnswer: {a}"),
             })
             .collect()
     }
@@ -141,6 +153,9 @@ impl Conversation {
             site.active()
                 .is_some_and(|a| t.is_some_and(|b| a.same_window(b)))
         });
+        if crate::desktop::rename_request(raw) {
+            return raw.trim().trim_end_matches(['.', '!', '?', ',']).to_owned();
+        }
         self.expand(raw, active)
     }
     fn expand(&self, raw: &str, site: Option<Site>) -> String {
@@ -309,7 +324,7 @@ mod tests {
         c.number("108");
         assert_eq!(
             c.recall("Was war das letzte Ergebnis?").as_deref(),
-            Some("Das letzte Ergebnis war 108.")
+            Some("The last result was 108.")
         );
         assert_eq!(c.recall("Sag das nochmal").as_deref(), Some("antwort"));
         assert!(c.recall("schreibe das ergebnis").is_none());

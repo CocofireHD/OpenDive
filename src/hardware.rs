@@ -140,7 +140,7 @@ fn resident(models: &[Entry], scores: &[Score], running: &[Resident]) -> Option<
 }
 
 pub async fn auto() -> Option<String> {
-    if std::env::var_os("OPENDIVE_OFFLINE").is_some() {
+    if crate::privacy::active() || std::env::var_os("OPENDIVE_OFFLINE").is_some() {
         return None;
     }
     let client = crate::model::client().ok()?;

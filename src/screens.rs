@@ -2,7 +2,7 @@
 use crate::{
     client::Shot,
     frame::{Codec, Sampler},
-    model::{Model, Provider},
+    model::Model,
     reading::Reader,
     target::Bounds,
 };
@@ -23,6 +23,9 @@ pub enum Scope {
 }
 
 pub fn requested(raw: &str) -> Option<Scope> {
+    if crate::intent::negated_english(raw) {
+        return None;
+    }
     let s = crate::voice::clean(raw);
     let s = s
         .trim_start_matches("bitte ")
@@ -66,7 +69,14 @@ pub fn requested(raw: &str) -> Option<Scope> {
     if words.iter().any(|w| {
         matches!(
             *w,
-            "nicht"
+            "password"
+                | "passwords"
+                | "secret"
+                | "secrets"
+                | "type"
+                | "click"
+                | "open"
+                | "nicht"
                 | "niemals"
                 | "ohne"
                 | "kein"
@@ -114,11 +124,11 @@ pub fn requested(raw: &str) -> Option<Scope> {
     let after = words.get(i + 1).copied().unwrap_or("");
     for w in [before, after] {
         match w {
-            "linken" | "links" | "linker" => return Some(Scope::Left),
-            "rechten" | "rechts" | "rechter" => return Some(Scope::Right),
-            "ersten" | "eins" | "erster" => return Some(Scope::Index(1)),
-            "zweiten" | "zwei" | "zweiter" => return Some(Scope::Index(2)),
-            "dritten" | "drei" | "dritter" => return Some(Scope::Index(3)),
+            "left" | "linken" | "links" | "linker" => return Some(Scope::Left),
+            "right" | "rechten" | "rechts" | "rechter" => return Some(Scope::Right),
+            "first" | "ersten" | "eins" | "erster" => return Some(Scope::Index(1)),
+            "second" | "zweiten" | "zwei" | "zweiter" => return Some(Scope::Index(2)),
+            "third" | "dritten" | "drei" | "dritter" => return Some(Scope::Index(3)),
             _ => {
                 if let Ok(n) = w.parse::<usize>() {
                     return Some(Scope::Index(n));
@@ -155,7 +165,7 @@ fn areas(scope: Scope) -> Result<Vec<(usize, Bounds)>> {
                 (&mut list as *mut Vec<(isize, Bounds)>) as isize,
             )
         } != 0,
-        "Monitorliste nicht verfügbar."
+        "Monitor list unavailable."
     );
     list.sort_by_key(|(_, r)| (r.x, r.y));
     let n = list.len();
@@ -173,7 +183,7 @@ fn areas(scope: Scope) -> Result<Vec<(usize, Bounds)>> {
         .collect();
     ensure!(
         !chosen.is_empty(),
-        "Monitor nicht gefunden. Nummerierung von links nach rechts."
+        "Monitor not found. Numbered from left to right."
     );
     Ok(chosen)
 }
@@ -276,7 +286,7 @@ fn capture(scope: Scope, vision: bool, question: &str) -> Result<(Vec<String>, V
     let mut rows = vec![];
     let mut pictures = vec![];
     for (number, area) in displays {
-        let shot = Shot::display(area).context("Bildschirmaufnahme nicht verfügbar.")?;
+        let shot = Shot::display(area).context("Screen capture unavailable.")?;
         let mut sample = None;
         if vision || area.w.max(area.h) > 3800 {
             let frame = Sampler::new(
@@ -317,7 +327,7 @@ fn capture(scope: Scope, vision: bool, question: &str) -> Result<(Vec<String>, V
             .unwrap_or_default();
         let text = relevant(&lines, question, limit);
         let text = if text.is_empty() {
-            "Kein lesbarer Text".to_owned()
+            "No readable text".to_owned()
         } else {
             text.chars().take(limit).collect()
         };
@@ -332,8 +342,7 @@ pub async fn answer(
     q: &str,
     images: bool,
 ) -> Result<String> {
-    let local = model
-        .filter(|m| m.provider == Provider::Ollama && !m.name.to_lowercase().contains("cloud"));
+    let local = model.filter(|m| m.local_context());
     let vision = images && local.is_some();
     let question = q.to_owned();
     let (rows, pictures) =
@@ -342,7 +351,7 @@ pub async fn answer(
         && let Ok(a) = m.describe_displays(http, q, &rows, pictures).await
     {
         if !vision && !grounded_numbers(&a, &rows) {
-            return Ok("Ich konnte die Zahl im sichtbaren Text nicht verifizieren. Bitte den Bereich vergrößern.".into());
+            return Ok("Could not verify that number on screen. Zoom in and try again.".into());
         }
         return Ok(a);
     }

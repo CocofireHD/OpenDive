@@ -12,13 +12,44 @@ pub enum Intent<'a> {
     },
 }
 
+pub(crate) fn negated_english(raw: &str) -> bool {
+    let words = clean(raw);
+    words
+        .split_whitespace()
+        .any(|w| matches!(w, "not" | "dont" | "never" | "without"))
+        || format!(" {words} ").contains(" don t ")
+}
+
+pub fn negated(raw: &str) -> bool {
+    negated_english(raw)
+        || clean(raw).split_whitespace().any(|w| {
+            matches!(
+                w,
+                "nicht"
+                    | "nie"
+                    | "niemals"
+                    | "kein"
+                    | "keine"
+                    | "keinen"
+                    | "keinem"
+                    | "keiner"
+                    | "ohne"
+            )
+        })
+}
+
 pub fn scroll(raw: &str) -> Option<i8> {
     let s = clean(raw);
     let s = s
+        .trim_start_matches("please ")
+        .trim_start_matches("can you ")
+        .trim_start_matches("bitte ")
+        .trim_start_matches("würdest du ")
         .trim_start_matches("kannst du ")
         .trim_start_matches("könntest du ")
         .trim_start_matches("bitte ");
     let mut verb = false;
+    let mut misheard = false;
     let mut direction = None;
     let mut n = 3;
     for w in s.split_whitespace() {
@@ -26,20 +57,41 @@ pub fn scroll(raw: &str) -> Option<i8> {
             "scroll" | "scrolle" | "scrollen" | "scrollt" | "skroll" | "skrolle" | "skrollen" => {
                 verb = true
             }
+            "runterscrollen" | "herunterscrollen" | "runterscroll" | "runterscrolle"
+            | "runterskrollen" | "herunterskrollen"
+                if direction.is_none() =>
+            {
+                verb = true;
+                direction = Some(-1);
+            }
+            "hochscrollen" | "raufscrollen" | "hochscroll" | "hochscrolle" | "hochskrollen"
+            | "raufskrollen"
+                if direction.is_none() =>
+            {
+                verb = true;
+                direction = Some(1);
+            }
+            "stroll" | "strolle" | "strollen" => misheard = true,
             "oben" | "hoch" | "rauf" | "up" | "herauf" if direction.is_none() => {
                 direction = Some(1)
             }
             "unten" | "runter" | "herunter" | "down" if direction.is_none() => direction = Some(-1),
             "leicht" | "bisschen" | "wenig" | "kurz" | "etwas" => n = 1,
             "weit" | "stark" | "ganz" | "viel" | "schnell" => n = 8,
-            "nach" | "mal" | "bitte" | "hier" | "dort" | "da" | "ein" | "eine" | "die" | "der"
-            | "den" | "seite" | "auf" | "dem" | "meinem" | "bildschirm" | "im" | "fenster"
-            | "weiter" | "wieder" | "zurück" | "nochmal" | "nochmals" | "eben" | "doch"
-            | "einmal" | "langsam" | "noch" | "jetzt" | "stück" | "please" | "page" | "the" => {}
+            "für" | "mich" | "mir" | "dann" | "nach" | "mal" | "bitte" | "hier" | "dort" | "da"
+            | "ein" | "eine" | "die" | "der" | "den" | "seite" | "auf" | "dem" | "meinem"
+            | "bildschirm" | "im" | "fenster" | "weiter" | "wieder" | "zurück" | "nochmal"
+            | "nochmals" | "eben" | "doch" | "einmal" | "langsam" | "noch" | "jetzt" | "stück"
+            | "please" | "page" | "the" => {}
             _ => return None,
         }
     }
-    if verb { direction.map(|d| d * n) } else { None }
+    if verb || (misheard && direction.is_some()) {
+        // The conventional default for "scroll" / "scroll weiter" is down.
+        Some(direction.unwrap_or(-1) * n)
+    } else {
+        None
+    }
 }
 
 pub fn parse(input: &str) -> Intent<'_> {
@@ -64,6 +116,8 @@ pub fn parse(input: &str) -> Intent<'_> {
         (
             true,
             &[
+                "wie öffne ich ",
+                "wie öffnet man ",
                 "wo kann ich ",
                 "wie kann ich ",
                 "wo lässt sich ",
@@ -164,7 +218,7 @@ pub fn parse(input: &str) -> Intent<'_> {
 // This only ranks candidates. Execution requires independent proof and review.
 pub fn hint(query: &str, labels: &[Label]) -> Result<Option<usize>> {
     let query = clean(query);
-    ensure!(!query.is_empty(), "Bitte gib einen Suchbegriff ein.");
+    ensure!(!query.is_empty(), "Enter a search term.");
     let groups: &[&[&str]] = &[
         &[
             "einstellungen",
@@ -174,6 +228,13 @@ pub fn hint(query: &str, labels: &[Label]) -> Result<Option<usize>> {
             "options",
         ],
         &["suchen", "suche", "search", "find"],
+        &[
+            "neuer tab",
+            "new tab",
+            "neuen tab öffnen",
+            "neuer tab strg t",
+            "new tab ctrl t",
+        ],
         &["speichern", "save"],
         &["export", "exportieren", "exportieren als", "export as"],
         &["teilen", "share", "freigeben"],
@@ -222,10 +283,7 @@ pub fn hint(query: &str, labels: &[Label]) -> Result<Option<usize>> {
             tied = true;
         }
     }
-    ensure!(
-        !tied,
-        "Mehrere Treffer. Gib die vollständige Beschriftung ein."
-    );
+    ensure!(!tied, "Multiple matches. Enter the full label.");
     Ok(best)
 }
 
@@ -239,10 +297,22 @@ mod tests {
             "Scrolle auf meinem Bildschirm nach unten",
             "Kannst du die Seite nach unten scrollen?",
             "runter scrollen",
+            "Runterscrollen!",
+            "Würdest du bitte runterscrollen?",
+            "Scroll weiter",
+            "Scrollen",
+            "Scroll mal für mich nach unten",
+            "Scrolle mal hier runter",
         ] {
             assert_eq!(scroll(raw), Some(-3), "{raw}");
         }
         assert_eq!(scroll("Scroll etwas hoch"), Some(1));
+        assert_eq!(scroll("Hochscrollen"), Some(3));
+        assert_eq!(
+            scroll("Kannst du bitte ein bisschen runterscrollen?"),
+            Some(-1)
+        );
+        assert_eq!(scroll("Scrolle dann wieder hoch"), Some(3));
         assert_eq!(scroll("Scroll wieder nach oben"), Some(3));
         assert_eq!(scroll("Scroll doch bitte noch einmal nach unten"), Some(-3));
         for raw in [

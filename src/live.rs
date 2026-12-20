@@ -1,5 +1,6 @@
-//! Only a final utterance can submit a task or authorize a displayed action.
-use crate::{session::Task, speech::Listener, target::Target};
+//! Only a stable, bounded navigation prefix may run before the final utterance.
+use crate::{flow::Step, session::Task, speech::Listener, target::Target};
+use std::collections::VecDeque;
 use std::time::Instant;
 
 pub struct Live {
@@ -8,7 +9,6 @@ pub struct Live {
     pub typed: bool,
     pub target: Option<Target>,
     pub template: Task,
-    pub reviewed: Option<Instant>,
     pub changed_at: Option<Instant>,
     pub prior: Option<String>,
     pub cache: Option<crate::session::Warm>,
@@ -16,6 +16,7 @@ pub struct Live {
     pub pending: std::collections::VecDeque<(String, Instant)>,
     pub requests: usize,
     pub flow: Option<Plan>,
+    pub early: Option<Early>,
     pub speaking: Option<String>,
 }
 impl Live {
@@ -23,13 +24,13 @@ impl Live {
         !self.typed
             && self.ready
             && self.flow.is_none()
-            && self.reviewed.is_none()
             && !self.template.preview_only
             && self.speaking.is_none()
-            && self.template.model.as_ref().is_none_or(|m| {
-                m.provider == crate::model::Provider::Ollama
-                    && !m.name.to_lowercase().contains("cloud")
-            })
+            && self
+                .template
+                .model
+                .as_ref()
+                .is_none_or(|m| m.local_context())
     }
 }
 pub fn crosses_focus_change(started: Instant, changed: Option<Instant>) -> bool {
@@ -40,15 +41,136 @@ type Planner =
 pub struct Plan {
     pub planner: Option<Planner>,
     pub reading: bool,
+    pub desktop_until: Option<Instant>,
     pub queue: std::collections::VecDeque<crate::flow::Step>,
     pub switch: Option<crate::apps::Switch>,
     pub browser: Option<crate::web::Opening>,
+    pub browse: Option<tokio::sync::oneshot::Receiver<anyhow::Result<String>>>,
     pub calculation: Option<tokio::sync::oneshot::Receiver<anyhow::Result<String>>>,
     pub completed: usize,
     pub answer: Option<String>,
     pub after: Instant,
     pub origin: (i32, i32),
     pub total: usize,
+}
+
+impl Plan {
+    pub fn new(queue: VecDeque<Step>, origin: (i32, i32)) -> Self {
+        Self {
+            total: queue.len(),
+            queue,
+            origin,
+            planner: None,
+            reading: false,
+            desktop_until: None,
+            switch: None,
+            browser: None,
+            browse: None,
+            calculation: None,
+            completed: 0,
+            after: Instant::now(),
+            answer: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+}
+
+pub struct Early {
+    pub started: Instant,
+    pub step: Step,
+    pub phase: Phase,
+    pub since: Instant,
+}
+
+impl Early {
+    // Whitelist only complete, reversible navigation clauses. A target name,
+    // a file operation, free text or a model response can never dispatch here.
+    fn prefix(text: &str) -> Option<Step> {
+        let cleaned = crate::voice::clean(text);
+        if crate::intent::negated(&cleaned) {
+            return None;
+        }
+        let (first, _) = cleaned
+            .split_once(" und ")
+            .or_else(|| cleaned.strip_suffix(" und").map(|s| (s, "")))?;
+        if crate::desktop::requested(first) {
+            return Some(Step::Desktop);
+        }
+        // Only common local apps with a single, explicit name. Do not
+        // run website searches, free-form plans or dictated text early.
+        if let Some((verb, name)) = first.split_once(' ')
+            && matches!(verb, "öffne" | "öffnen" | "starte" | "wechsle" | "wechsel")
+        {
+            let id =
+                crate::flow::app_name(name.trim_start_matches("bitte ").trim_start_matches("zu "));
+            if matches!(
+                id.as_str(),
+                "calculator" | "notepad" | "explorer" | "chrome" | "msedge" | "firefox" | "brave"
+            ) {
+                return Some(Step::Switch(id));
+            }
+        }
+        if let Some(Step::Tab(shortcut)) = crate::tabs::command(first) {
+            return Some(Step::Tab(shortcut));
+        }
+        if crate::intent::scroll(first).is_some()
+            && first.split_whitespace().any(|w| {
+                ["runter", "hoch", "rauf", "unten", "oben", "down", "up"]
+                    .iter()
+                    .any(|d| w.contains(d))
+            })
+        {
+            return Some(Step::Task(first.to_owned()));
+        }
+        None
+    }
+
+    pub fn update(slot: &mut Option<Self>, text: &str, started: Instant) {
+        if slot.as_ref().is_some_and(|e| e.phase != Phase::Waiting) {
+            return;
+        }
+        let Some(step) = Self::prefix(text) else {
+            *slot = None;
+            return;
+        };
+        if !slot
+            .as_ref()
+            .is_some_and(|e| e.started == started && e.step == step)
+        {
+            *slot = Some(Self {
+                step,
+                started,
+                phase: Phase::Waiting,
+                since: Instant::now(),
+            });
+        }
+    }
+
+    pub fn reconcile(self, plan: &mut VecDeque<Step>) -> anyhow::Result<()> {
+        if self.phase == Phase::Waiting {
+            return Ok(());
+        }
+        let same = match (&self.step, plan.front()) {
+            (Step::Task(a), Some(Step::Task(b))) => {
+                crate::intent::scroll(a).is_some_and(|n| Some(n) == crate::intent::scroll(b))
+            }
+            (a, Some(b)) => a == b,
+            _ => false,
+        };
+        anyhow::ensure!(
+            self.phase == Phase::Done && same,
+            "First step changed or failed. Stopped."
+        );
+        plan.pop_front();
+        Ok(())
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -64,9 +186,13 @@ pub fn command(raw: &str) -> Command {
     match s {
         // A short standalone "Stopp" can be decoded as "Shop". Prefer
         // terminating the session to accidentally submitting a new task.
-        "stopp" | "stop" | "shop" | "stopp bitte" | "beenden" | "mikrofon aus"
-        | "sitzung beenden" => return Command::Stop,
-        "zeichnung entfernen"
+        "stop listening" | "end session" | "stopp" | "stop" | "shop" | "stopp bitte"
+        | "beenden" | "mikrofon aus" | "sitzung beenden" => return Command::Stop,
+        "cancel"
+        | "hide diagram"
+        | "clear drawing"
+        | "dismiss"
+        | "zeichnung entfernen"
         | "diagramm schließen"
         | "skizze weg"
         | "zeichnung weg"
@@ -77,11 +203,19 @@ pub fn command(raw: &str) -> Command {
         | "nein"
         | "verwerfen"
         | "vergiss es" => return Command::Cancel,
-        "bestätigen" | "bestätige" | "ausführen" => return Command::Confirm,
+        "confirm" | "bestätigen" | "bestätige" | "ausführen" => return Command::Confirm,
         _ => {}
     }
     let s = s.strip_prefix("bitte ").unwrap_or(s);
-    for prefix in ["schreibe ", "schreib ", "tippe ", "tipp ", "diktiere "] {
+    for prefix in [
+        "write ",
+        "type ",
+        "schreibe ",
+        "schreib ",
+        "tippe ",
+        "tipp ",
+        "diktiere ",
+    ] {
         if let Some(text) = s.strip_prefix(prefix) {
             return Command::Submit(format!("Tippe \"{text}\""));
         }
@@ -167,6 +301,63 @@ mod tests {
             now + std::time::Duration::from_secs(1),
             Some(now)
         ));
+    }
+    #[test]
+    fn streaming_prefix_is_bounded_and_consumed_once() {
+        for (partial, final_text) in [
+            (
+                "öffne den editor und",
+                "Öffne den Editor und schreibe Hallo",
+            ),
+            (
+                "geh auf den desktop und",
+                "Gehe auf den Desktop und benenne den Videos-Folder um",
+            ),
+            (
+                "öffne ein neuer tab und",
+                "Öffne einen neuen Tab und wechsle zum zweiten Tab",
+            ),
+            (
+                "scrolle runter und",
+                "Scroll nach unten und scrolle dann wieder hoch",
+            ),
+        ] {
+            let mut slot = None;
+            let now = Instant::now();
+            Early::update(&mut slot, partial, now);
+            let mut early = slot.unwrap();
+            let mut plan = crate::flow::compile(final_text).unwrap();
+            assert_eq!(plan.len(), 2, "{final_text}");
+            early.phase = Phase::Done;
+            early.reconcile(&mut plan).unwrap();
+            assert_eq!(plan.len(), 1);
+        }
+        for s in [
+            "geh auf den desktop",
+            "öffne einen tab",
+            "schreibe geh auf den desktop und",
+            "nicht scrollen und",
+            "scrolle nicht runter und",
+            "benenne die datei x in y um und",
+            "zeig mir den zweiten tab und",
+            "klicke auf senden und",
+            "scrolle und",
+        ] {
+            assert!(Early::prefix(s).is_none(), "{s}");
+        }
+        let mut slot = None;
+        let now = Instant::now();
+        Early::update(&mut slot, "scrolle runter und", now);
+        Early::update(&mut slot, "scrolle runter und nicht", now);
+        assert!(slot.is_none());
+        Early::update(&mut slot, "scrolle runter und", now);
+        let mut early = slot.unwrap();
+        early.phase = Phase::Done;
+        assert!(
+            early
+                .reconcile(&mut crate::flow::compile("Scroll hoch und klicke auf Hilfe").unwrap())
+                .is_err()
+        );
     }
     #[test]
     fn natural_commands() {

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenDive — Voice control for Windows</title>
+  <meta name="description" content="Press F8 to control Windows by voice. Use local speech, load a GGUF model or bring your own provider. An independent MIT-licensed project.">
+  <meta name="theme-color" content="#f5f8ff">
+  <link rel="icon" href="opendive.png">
+  <link rel="preload" href="manrope.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header id="top">
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="#top"><img src="opendive.png" width="46" height="46" alt="">OpenDive</a>
+      <div class="links"><a href="#demo">Demo</a><a href="#models">Models</a><a href="#install">Install</a></div>
+      <a class="repo" href="https://github.com/CocofireHD/OpenDive">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+    <div class="hero">
+      <canvas id="wave" aria-hidden="true"></canvas>
+      <div class="wrap">
+        <p class="eyebrow"><span class="dot"></span> Open source for Windows 11</p>
+        <h1>Give Windows<br><em>your voice.</em></h1>
+        <p class="intro">Press <kbd>F8</kbd> to switch apps, find a control or ask a follow-up.<br>OpenDive starts in private mode, right on your PC.</p>
+        <div class="actions">
+          <a class="button" href="#install">Get started <span aria-hidden="true">↓</span></a>
+          <a class="button light" href="#film" id="watch"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 2L18 10L5 18Z" fill="currentColor"/></svg>Watch demo <small>0:48</small></a>
+        </div>
+        <img class="bar" src="compact.png" alt="OpenDive private command bar with Settings, microphone and send buttons" width="1104" height="120">
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="wrap split" id="demo">
+      <div>
+        <p class="eyebrow">01 &nbsp; / &nbsp; Voice session</p>
+        <h2>One more<br>question.</h2>
+        <p>Say “Draw a circuit.” Then say “Open the switch.” The lamp goes out. Both commands use the same voice session.</p>
+        <div class="state" role="group" aria-label="Preview recorded app states">
+          <button type="button" data-on="true" aria-pressed="true">Draw a circuit</button>
+          <button type="button" data-on="false" aria-pressed="false">Open the switch</button>
+        </div>
+        <p class="hint">Preview the app screenshots without using your mic.</p>
+      </div>
+      <figure class="circuit">
+        <img id="voice" src="listening.png" alt="Listening to draw a circuit" width="888" height="116">
+        <img id="lamp" src="circuit.png" alt="Closed circuit with a lit lamp" width="1024" height="656">
+      </figure>
+    </section>
+    <section id="film" class="wrap" aria-label="Product demo">
+      <video controls playsinline preload="none" poster="poster.jpg" width="1280" height="720" aria-label="OpenDive demo with English captions">
+        <source src="demo.mp4" type="video/mp4">
+        <a href="demo.mp4">Watch the 48-second video</a>
+      </video>
+      <details><summary>Read the transcript</summary>
+        <p>Your hands are busy. Your computer’s right there. Meet OpenDive, an open-source voice assistant for Windows. Press F8. Then just ask.</p>
+        <p>“Draw a circuit.” “Open the switch.” The lamp goes out. OpenDive remembers which circuit you meant. These diagrams run right on your computer.</p>
+        <p>Want a local model? Pick a GGUF file and OpenDive loads it with llama.cpp. Or start in connected mode. Choose Ollama, OpenAI or Claude and enter your model ID. You decide what to share. Press Escape to clear the session. OpenDive. Get the code on GitHub and make it yours.</p>
+      </details>
+    </section>
+    <section id="models" class="night">
+      <div class="wrap">
+        <p class="eyebrow">02 &nbsp; / &nbsp; Models</p>
+        <h2>Choose where it runs.</h2>
+        <div class="split">
+          <div>
+            <div class="models" role="group" aria-label="View model settings">
+              <button data-model="settings" aria-pressed="true">Local GGUF</button>
+              <button data-model="ollama" aria-pressed="false">Ollama</button>
+              <button data-model="local" aria-pressed="false">LM Studio</button>
+              <button data-model="openai" aria-pressed="false">OpenAI</button>
+              <button data-model="claude" aria-pressed="false">Claude</button>
+              <button data-model="gemini" aria-pressed="false">Gemini</button>
+              <button data-model="openrouter" aria-pressed="false">OpenRouter</button>
+            </div>
+            <div aria-live="polite">
+              <h3 id="mode">Private mode</h3>
+              <p id="description">Install the llama.cpp runtime. Open Settings and choose Load GGUF file. Pick a trusted local chat model. Basic Windows controls work without a model.</p>
+            </div>
+            <a class="under" href="https://github.com/CocofireHD/OpenDive/blob/feat/private-local-inference/docs/private-inference.md">Read the privacy guide ↗</a>
+          </div>
+          <figure class="screen"><img src="settings.png" id="profile" alt="Private mode with Load GGUF file and a local Qwen model" width="1104" height="722" loading="lazy"></figure>
+        </div>
+      </div>
+    </section>
+    <section id="install" class="wrap split">
+      <div>
+        <p class="eyebrow">03 &nbsp; / &nbsp; Windows 11 x64</p>
+        <h2>Run it locally.</h2>
+        <p>Install Git, Rust stable (MSVC) and Visual Studio Build Tools with Desktop development with C++. Run these commands in PowerShell.</p>
+        <p>For typed commands only, skip both installers. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> to type. Press <kbd>Esc</kbd> to stop.</p>
+        <p class="hint">Preview build from <a class="under" href="https://github.com/CocofireHD/OpenDive/pull/1">pull request #1</a>. Supervise actions in Auto. Choose Guide to highlight controls without clicking.</p>
+      </div>
+      <div class="terminal">
+        <div><span>PowerShell</span><button type="button" id="copy" aria-live="polite">Copy commands</button></div>
+        <pre><code id="commands">git clone --branch feat/private-local-inference https://github.com/CocofireHD/OpenDive.git
+cd OpenDive
+cargo build --release --locked
+.\Get-Speech.ps1
+.\Get-TranscribeFull.ps1 -RuntimeOnly
+.\target\release\opendive.exe</code></pre>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src="opendive.png" alt="" width="42" height="42">OpenDive</a>
+    <span>Independent open-source project</span>
+    <a href="https://github.com/CocofireHD/OpenDive/blob/feat/private-local-inference/CONTRIBUTING.md">Contribute ↗</a>
+    <a href="https://github.com/CocofireHD/OpenDive/blob/main/LICENSE">MIT License ↗</a>
+  </footer>
+</body>
+</html>

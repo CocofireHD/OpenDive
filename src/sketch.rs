@@ -28,8 +28,8 @@ fn arrow(dc: HDC, a: (i32, i32), b: (i32, i32), color: u32) {
     }
 }
 pub(super) fn paint(dc: HDC, r: RECT, d: &crate::diagram::Diagram) {
-    fill(dc, r, 0x444444, 26);
-    fill(dc, rect(1, 1, 510, 326), 0x1e1d1b, 26);
+    fill(dc, r, DIM, 26);
+    fill(dc, rect(1, 1, 510, 326), BG, 26);
     label(dc, rect(23, 11, 460, 36), &d.title, (21, 610, INK), MID);
     let note = |x, y, w, name: &str, color| {
         label(
@@ -58,16 +58,16 @@ pub(super) fn paint(dc: HDC, r: RECT, d: &crate::diagram::Diagram) {
         for x in [220, 287] {
             fill(dc, rect(x - 5, 89, 10, 10), INK, 10)
         }
-        note(195, 106, 118, "Schalter", INK);
+        note(195, 106, 118, "Switch", INK);
         line(dc, (84, 132), (124, 132), INK, 3);
         line(dc, (94, 150), (114, 150), INK, 6);
         note(47, 113, 36, "+", GOLD);
         note(47, 142, 36, "−", INK);
-        note(122, 130, 86, "Batterie", INK);
+        note(122, 130, 86, "Battery", INK);
         if on {
             arrow(dc, (138, 94), (172, 94), BLUE);
             arrow(dc, (314, 204), (277, 204), BLUE);
-            note(178, 171, 156, "Stromrichtung", BLUE);
+            note(178, 171, 156, "Current", BLUE);
             for (dx, dy) in [
                 (0, 1),
                 (0, -1),
@@ -101,7 +101,7 @@ pub(super) fn paint(dc: HDC, r: RECT, d: &crate::diagram::Diagram) {
         for i in [-1, 1] {
             line(dc, (389, 148 - 14 * i), (417, 148 + 14 * i), lamp, 2);
         }
-        note(287, 134, 80, "Lampe", lamp);
+        note(287, 134, 80, "Lamp", lamp);
     } else {
         let n = d.nodes.len();
         if !(2..=6).contains(&n) {

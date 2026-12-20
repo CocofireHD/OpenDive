@@ -127,8 +127,8 @@ impl Playback {
     }
     pub fn result(self) -> &'static str {
         match self {
-            Self::Pause => "Wiedergabe pausiert.",
-            Self::Play => "Wiedergabe läuft.",
+            Self::Pause => "Playback paused.",
+            Self::Play => "Playing.",
         }
     }
 }
@@ -189,10 +189,7 @@ pub async fn change(t: Target, want: Playback) -> Result<Option<&'static str>> {
             return Ok(None);
         }
         t.check()?;
-        ensure!(
-            cursor()? == origin && !cancel.is_closed(),
-            "Auftrag abgebrochen."
-        );
+        ensure!(cursor()? == origin && !cancel.is_closed(), "Canceled.");
         let sent = match want {
             Playback::Pause => s.TryPauseAsync(),
             Playback::Play => s.TryPlayAsync(),
@@ -207,13 +204,13 @@ pub async fn change(t: Target, want: Playback) -> Result<Option<&'static str>> {
             }
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
-        anyhow::bail!("Player hat die Änderung nicht bestätigt.")
+        anyhow::bail!("Player did not confirm the change.")
     });
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), job).await;
     drop(rx);
     outcome
-        .map_err(|_| anyhow::anyhow!("Player antwortet nicht."))?
-        .map_err(|_| anyhow::anyhow!("Player nicht erreichbar."))?
+        .map_err(|_| anyhow::anyhow!("Player did not respond."))?
+        .map_err(|_| anyhow::anyhow!("Player unavailable."))?
 }
 
 #[cfg(test)]

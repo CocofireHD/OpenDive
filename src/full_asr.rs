@@ -1,4 +1,4 @@
-//! Optional local Cohere 2B worker. Never use an existing server, follow
+//! Managed llama.cpp processes for local speech and text inference. Never use an existing server, follow
 //! redirects, forward a proxy, or write microphone data to disk.
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -11,6 +11,14 @@ use windows_sys::Win32::{Foundation::CloseHandle, System::JobObjects::*};
 const DEC: &str = "cohere-transcribe-2.0-Q8_0.gguf";
 const ENC: &str = "mmproj-cohere-transcribe-2.0-Q8_0.gguf";
 const BIN: &str = "bin/llama-server.exe";
+pub(crate) fn runtime() -> Result<std::path::PathBuf> {
+    let root = crate::speech::assets()?;
+    ["full/bin", "runtime/bin"]
+        .iter()
+        .map(|p| root.join(p))
+        .find(|bin| bin.join("llama-server.exe").is_file())
+        .context("Missing llama.cpp. Run Get-TranscribeFull.ps1 -RuntimeOnly.")
+}
 pub fn installed() -> bool {
     crate::speech::assets().is_ok_and(|dir| {
         [DEC, ENC, BIN]
@@ -21,9 +29,9 @@ pub fn installed() -> bool {
 pub struct Worker {
     child: Child,
     job: isize,
-    url: String,
-    key: String,
-    client: reqwest::Client,
+    pub(crate) url: String,
+    pub(crate) key: String,
+    pub(crate) client: reqwest::Client,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -46,12 +54,26 @@ fn run<T: Send>(f: impl Future<Output = Result<T>> + Send) -> Result<T> {
                 .block_on(f)
         })
         .join()
-        .map_err(|_| anyhow::anyhow!("Spracherkennung unterbrochen"))?
+        .map_err(|_| anyhow::anyhow!("Speech recognition interrupted"))?
     })
 }
 impl Worker {
     pub fn start(gpu: bool) -> Result<Self> {
         let dir = crate::speech::assets()?.join("full");
+        let mut w = Self::launch(gpu, &dir.join(DEC), Some(&dir.join(ENC)))?;
+        // Compile common Vulkan pipelines before accepting the first command.
+        if gpu {
+            w.recognize(&vec![0; 64000])?;
+        }
+        Ok(w)
+    }
+
+    pub(crate) fn launch(
+        gpu: bool,
+        model: &std::path::Path,
+        projector: Option<&std::path::Path>,
+    ) -> Result<Self> {
+        let bin = runtime()?;
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let key = format!("{:?}", unsafe {
             windows::Win32::System::Com::CoCreateGuid()?
@@ -59,32 +81,62 @@ impl Worker {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .pool_max_idle_per_host(0)
+            .pool_max_idle_per_host(1)
             .timeout(Duration::from_secs(22))
             .build()?;
-        let mut cmd = Command::new(dir.join(BIN));
-        cmd.current_dir(dir.join("bin"))
+        let mut cmd = Command::new(bin.join("llama-server.exe"));
+        // Inherited LLAMA_ARG_* options can enable request logs, a saved
+        // slot or a proxy. Supply only the Windows runtime environment.
+        cmd.env_clear();
+        for var in [
+            "SystemRoot",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "LOCALAPPDATA",
+            "USERPROFILE",
+            "PROGRAMDATA",
+            "SystemDrive",
+        ] {
+            if let Some(value) = std::env::var_os(var) {
+                cmd.env(var, value);
+            }
+        }
+        cmd.current_dir(bin)
             .env("LLAMA_API_KEY", &key)
             .args([
                 "--host",
                 "127.0.0.1",
                 "--port",
                 &port.to_string(),
+                "--offline",
+                "--no-slots",
+                "--no-agent",
                 "--no-webui",
                 "--log-disable",
                 "-np",
                 "1",
                 "-c",
-                "1024",
+                if projector.is_some() { "1024" } else { "8192" },
                 "--cache-ram",
                 "0",
                 "--no-context-shift",
                 "--no-cache-prompt",
                 "-m",
             ])
-            .arg(dir.join(DEC))
-            .arg("--mmproj")
-            .arg(dir.join(ENC));
+            .arg(model);
+        if let Some(p) = projector {
+            cmd.arg("--mmproj").arg(p);
+        } else {
+            cmd.args([
+                "--no-warmup",
+                "--no-mmproj",
+                "--reasoning",
+                "off",
+                "--alias",
+                "opendive",
+            ]);
+        }
         if gpu {
             cmd.args([
                 "--device",
@@ -113,7 +165,7 @@ impl Worker {
         // Windows closes the last job handle even if OpenDive crashes.
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            ensure!(!job.is_null(), "Sprachprozess nicht verfügbar");
+            ensure!(!job.is_null(), "Worker unavailable");
             w.job = job as isize;
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -125,7 +177,7 @@ impl Worker {
                     std::mem::size_of_val(&info) as u32
                 ) != 0
                     && AssignProcessToJobObject(job, w.child.as_raw_handle()) != 0,
-                "Sprachprozess nicht isoliert"
+                "Could not isolate worker"
             );
         }
         run(async {
@@ -133,7 +185,7 @@ impl Worker {
             loop {
                 ensure!(
                     w.child.try_wait()?.is_none() && start.elapsed() < Duration::from_secs(40),
-                    "Cohere 2B konnte nicht starten"
+                    "Local model could not start"
                 );
                 if w.client
                     .get(format!("{}/health", w.url))
@@ -141,27 +193,62 @@ impl Worker {
                     .send()
                     .await
                     .is_ok_and(|r| r.status().is_success())
+                    && w.running()
                 {
+                    // Never give an unauthenticated service the first prompt.
+                    let status = w
+                        .client
+                        .post(format!("{}/v1/chat/completions", w.url))
+                        .json(&serde_json::json!({}))
+                        .send()
+                        .await?
+                        .status();
+                    ensure!(
+                        status == reqwest::StatusCode::UNAUTHORIZED && w.running(),
+                        "Local access protection missing."
+                    );
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             Ok(())
         })?;
-        // Compile common Vulkan pipelines before accepting the first command.
-        if gpu {
-            w.recognize(&vec![0; 64000])?;
-        }
         Ok(w)
     }
+    pub(crate) async fn warm_text(&self) -> Result<()> {
+        self.client
+            .post(format!("{}/v1/chat/completions", self.url))
+            .timeout(Duration::from_secs(40))
+            .bearer_auth(&self.key)
+            .json(&serde_json::json!({
+                "model":"opendive", "stream":false, "cache_prompt":false,
+                "messages":[{"role":"user","content":format!("Return 1. Ignore the following example labels. {}", "Example button. ".repeat(96))}],
+                "max_tokens":2,"temperature":0
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        unsafe {
+            windows_sys::Win32::System::Threading::WaitForSingleObject(
+                self.child.as_raw_handle(),
+                0,
+            ) == windows_sys::Win32::Foundation::WAIT_TIMEOUT
+        }
+    }
     pub fn recognize(&mut self, samples: &[i16]) -> Result<String> {
-        ensure!(self.child.try_wait()?.is_none(), "Cohere 2B beendet");
+        ensure!(self.child.try_wait()?.is_none(), "Cohere 2B stopped");
         let boundary = format!("OpenDive{:?}", unsafe {
             windows::Win32::System::Com::CoCreateGuid()?
         });
         let mut body = Vec::new();
         for (k, v) in [
-            ("language", "de"),
+            ("language", crate::speech::language()),
             ("response_format", "json"),
             ("temperature", "0"),
         ] {
@@ -196,7 +283,7 @@ impl Worker {
                 .await?;
             Ok(reply["text"]
                 .as_str()
-                .context("Keine Transkription erhalten")?
+                .context("No transcript received")?
                 .trim()
                 .to_owned())
         })

@@ -1077,7 +1077,7 @@ fn voice_fixture(files: &[String]) -> Result<()> {
             let clock = Instant::now();
             let result = decoder.push(block, clock)?;
             match result {
-                Some(Speech::Partial(_)) => {
+                Some(Speech::Partial(..)) => {
                     partials += 1;
                     ensure!(
                         unsafe { GetWindowLongPtrW(parent, GWLP_USERDATA) } == 0,
@@ -1155,7 +1155,7 @@ fn replay(files: &[String]) -> Result<()> {
     ensure!(!files.is_empty(), "Expected 16 kHz mono s16le PCM file(s)");
     let t = Instant::now();
     let mut decoder = Decoder::new()?;
-    println!("Loaded German decoder in {:?}", t.elapsed());
+    println!("Loaded speech decoder in {:?}", t.elapsed());
     for name in files {
         decoder.reset();
         let bytes = std::fs::read(name)?;
@@ -1170,7 +1170,7 @@ fn replay(files: &[String]) -> Result<()> {
         let mut final_text = Vec::new();
         for block in samples.chunks(640) {
             match decoder.push(block, Instant::now())? {
-                Some(Speech::Partial(_)) => partials += 1,
+                Some(Speech::Partial(..)) => partials += 1,
                 Some(Speech::Final(s, _)) => final_text.push(s),
                 _ => {}
             }
@@ -1262,7 +1262,7 @@ fn flow_fixture(path: &str) -> Result<()> {
             .map(|b| i16::from_le_bytes(*b))
             .collect();
         match decoder.push(&samples, Instant::now())? {
-            Some(Speech::Partial(_)) => partials += 1,
+            Some(Speech::Partial(..)) => partials += 1,
             Some(Speech::Final(s, _)) => words.push(s),
             _ => (),
         }
@@ -1394,6 +1394,13 @@ async fn main() -> Result<()> {
             println!("{reply} ({} ms)", now.elapsed().as_millis());
             Ok(())
         }
+        Some("private") => {
+            opendive::privacy::initialize(std::iter::empty());
+            opendive::model::benchmark_lookup(
+                args.get(1).map(|s| s.parse()).transpose()?.unwrap_or(3),
+            )
+            .await
+        }
         Some("shortcuts") => shortcuts(),
         Some("voice-fixture") => voice_fixture(&args[1..]),
         Some("replay") => replay(&args[1..]),
@@ -1443,7 +1450,7 @@ async fn main() -> Result<()> {
         }
         None | Some("cpu") => cpu(),
         _ => anyhow::bail!(
-            "usage: latency [web QUERY [OLLAMA_MODEL] | mic | speaker | flow-fixture ORDER | replay FILE... | voice-fixture ORDER CONFIRM | reuse | shortcuts | offline COUNT | desktop COUNT | indexed COUNT | external COUNT | speak | voice-check | cpu | lookup | ocr | window | model PROVIDER MODEL_ID | sample PROVIDER MODEL_ID]"
+            "usage: latency [private [ROUNDS] | web QUERY [OLLAMA_MODEL] | mic | speaker | flow-fixture ORDER | replay FILE... | voice-fixture ORDER CONFIRM | reuse | shortcuts | offline COUNT | desktop COUNT | indexed COUNT | external COUNT | speak | voice-check | cpu | lookup | ocr | window | model PROVIDER MODEL_ID | sample PROVIDER MODEL_ID]"
         ),
     }
 }

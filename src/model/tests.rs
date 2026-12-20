@@ -2,6 +2,7 @@
 fn effort_settings_are_model_specific() {
     for provider in [Provider::Gemini, Provider::Claude] {
         let mut m = Model {
+            managed: None,
             provider,
             name: provider.default_model().to_owned(),
             key: None,
@@ -116,6 +117,7 @@ async fn all_providers_on_loopback() -> Result<()> {
             let server = TcpListener::bind("127.0.0.1:0")?;
             let addr = server.local_addr()?;
             let m = Model {
+                managed: None,
                 provider,
                 name: provider.default_model().to_owned(),
                 key: (provider.key().is_some() || provider == Provider::Custom)
@@ -273,6 +275,7 @@ fn own_server_requires_secure_origin() {
 fn text_mode_never_includes_images_or_coordinates() {
     for provider in PROVIDERS {
         let m = Model {
+            managed: None,
             provider,
             name: "fixture".into(),
             key: Some("private-key".into()),
@@ -336,6 +339,7 @@ async fn actual_streams_over_http_require_a_terminal_event() -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}/stream", listener.local_addr()?);
         let m = Model {
+            managed: None,
             provider,
             name: "fixture".into(),
             key: None,

@@ -13,7 +13,7 @@ use windows::{
 };
 fn path() -> Result<PathBuf> {
     Ok(
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LocalAppData fehlt")?)
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Missing LocalAppData")?)
             .join("OpenDive")
             .join("voice-replies.txt"),
     )
@@ -28,7 +28,7 @@ pub fn save(on: bool) -> Result<()> {
     save_at(&path()?, on)
 }
 fn save_at(file: &std::path::Path, on: bool) -> Result<()> {
-    std::fs::create_dir_all(file.parent().context("Kein Profil")?)?;
+    std::fs::create_dir_all(file.parent().context("No profile")?)?;
     std::fs::write(file, if on { "on" } else { "off" })?;
     Ok(())
 }
@@ -42,7 +42,7 @@ impl Drop for Apartment {
 pub fn synthesize(text: &str) -> Result<Vec<u8>> {
     ensure!(
         !text.is_empty() && text.len() <= 2048,
-        "Ungültige Sprachausgabe."
+        "Invalid speech output."
     );
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED)?;
@@ -59,17 +59,17 @@ pub fn synthesize(text: &str) -> Result<Vec<u8>> {
         .SynthesizeTextToStreamAsync(&HSTRING::from(text))?
         .join()?;
     let size = audio.Size()?;
-    ensure!((44..=8_000_000).contains(&size), "Kein Audiosignal");
+    ensure!((44..=8_000_000).contains(&size), "No audio signal");
     let r = DataReader::CreateDataReader(&audio.GetInputStreamAt(0)?)?;
     ensure!(
         r.LoadAsync(size as u32)?.join()? == size as u32,
-        "Audio unvollständig"
+        "Incomplete audio"
     );
     let mut bytes = vec![0; size as usize];
     r.ReadBytes(&mut bytes)?;
     ensure!(
         bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE",
-        "WAV erwartet"
+        "Expected WAV"
     );
     Ok(bytes)
 }
@@ -87,7 +87,7 @@ pub fn playback() -> Result<()> {
                 SND_MEMORY | SND_NODEFAULT | SND_SYNC,
             )
         } != 0,
-        "Kein Audiogerät"
+        "No audio device"
     );
     Ok(())
 }
@@ -110,7 +110,7 @@ pub fn speak(text: &str, cancel: impl Fn() -> bool) -> Result<()> {
     }
     loop {
         if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "Sprachausgabe nicht verfügbar");
+            ensure!(status.success(), "Voice output unavailable");
             return Ok(());
         }
         if cancel() || start.elapsed() > Duration::from_secs(30) {

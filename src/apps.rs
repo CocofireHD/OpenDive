@@ -174,14 +174,14 @@ fn launch(name: &str) -> Result<()> {
                 std::process::Command::new(exe).spawn()?;
                 return Ok(());
             }
-            bail!("Öffne {name} zuerst. Kein eindeutiges App-Fenster gefunden.")
+            bail!("Open {name} first. No unique app window found.")
         }
     };
     let mut dir = [0u16; 1024];
     let len = unsafe { GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) } as usize;
     ensure!(
         len > 0 && len < dir.len(),
-        "Windows-Systemordner unbekannt."
+        "Windows system folder unavailable."
     );
     let dir = std::path::PathBuf::from(String::from_utf16(&dir[..len])?);
     std::process::Command::new(dir.join(program)).spawn()?;
@@ -224,7 +224,7 @@ impl Switch {
         let now = Instant::now();
         ensure!(
             now < self.until,
-            "Fensterwechsel abgebrochen. Aktiviere {} und versuche es erneut.",
+            "Switch canceled. Focus {} and try again.",
             self.name
         );
         if now < self.next {
@@ -281,12 +281,12 @@ impl Switch {
             }
             ensure!(
                 self.stable.is_none(),
-                "Fokus beim Wechsel verloren. Gestoppt."
+                "Lost focus while switching. Stopped."
             );
             ensure!(
                 old.is_none()
                     || current.is_none_or(|t| old.is_some_and(|prev| t.same_window(prev))),
-                "Anderes Fenster aktiv. Angehalten."
+                "Another window is active. Paused."
             );
             self.requested = Some(w);
             if unsafe { IsIconic(w.hwnd as _) } != 0 {
@@ -323,12 +323,12 @@ impl Switch {
 fn select(windows: &[Window], previous: Option<Window>, name: &str) -> Result<Option<Window>> {
     ensure!(
         windows.len() <= 1,
-        "Mehrere Fenster von {name}. Bitte nur eines offen lassen."
+        "Multiple {name} windows. Keep just one open."
     );
     let chosen = windows.first().copied();
     ensure!(
         previous.is_none() || chosen == previous,
-        "Zielfenster hat gewechselt."
+        "Target window changed."
     );
     Ok(chosen)
 }

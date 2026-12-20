@@ -40,7 +40,7 @@ impl Site {
             _ => None,
         }
     }
-    fn url(self) -> &'static str {
+    pub(crate) fn url(self) -> &'static str {
         match self {
             Self::YouTube => "https://www.youtube.com/",
             Self::Discord => "https://discord.com/app",
@@ -58,21 +58,22 @@ impl Site {
     pub fn open(self) -> Result<()> {
         navigate(self.url())
     }
-    fn search_url(self, query: &str) -> Result<reqwest::Url> {
+    pub(crate) fn search_url(self, query: &str) -> Result<reqwest::Url> {
         let (path, key) = match self {
             Site::YouTube => ("results", "search_query"),
-            Site::GitHub => ("search", "q"),
-            _ => anyhow::bail!("Diese Website unterstützt noch keine direkte Suche."),
+            Site::GitHub | Site::X => ("search", "q"),
+            _ => anyhow::bail!("Direct search is unavailable on this site."),
         };
         ensure!(
             !query.trim().is_empty() && query.len() <= 400 && !query.chars().any(char::is_control),
-            "Suchbegriff fehlt oder ist zu lang."
+            "Missing or oversized query."
         );
         let mut url = reqwest::Url::parse(self.url())?.join(path)?;
         url.query_pairs_mut().append_pair(key, query);
         Ok(url)
     }
     pub fn search(self, query: &str) -> Result<()> {
+        crate::privacy::require_connected()?;
         navigate(self.search_url(query)?.as_str())
     }
 }
@@ -110,7 +111,7 @@ fn navigate(destination: &str) -> Result<()> {
     } as isize;
     ensure!(
         status > 32,
-        "Windows konnte die Seite nicht öffnen (Fehler {status}). Prüfe den Standardbrowser."
+        "Windows could not open this page (error {status}). Check your default browser."
     );
     Ok(())
 }
@@ -214,7 +215,7 @@ impl Opening {
     pub fn poll(&mut self) -> Result<Option<Target>> {
         ensure!(
             Instant::now() < self.until,
-            "{} an den Browser übergeben. Aktiven Tab konnte ich nicht prüfen.",
+            "Sent {} to the browser. Could not verify the active tab.",
             self.site.name()
         );
         let target = self.site.active().filter(|t| {
@@ -238,23 +239,25 @@ impl Site {
             let mut title = [0u16; 260];
             let n = unsafe { GetWindowTextW(t.hwnd as _, title.as_mut_ptr(), title.len() as i32) };
             let title = String::from_utf16_lossy(&title[..n as usize]);
-            matches_title(self, &title)
-                && matches!(
-                    apps::process_of(t.hwnd).as_deref(),
-                    Some(
-                        "brave"
-                            | "chrome"
-                            | "msedge"
-                            | "firefox"
-                            | "vivaldi"
-                            | "opera"
-                            | "floorp"
-                            | "zen"
-                            | "librewolf"
-                    )
-                )
+            matches_title(self, &title) && is_browser(t.hwnd)
         })
     }
+}
+pub fn is_browser(hwnd: isize) -> bool {
+    matches!(
+        apps::process_of(hwnd).as_deref(),
+        Some(
+            "brave"
+                | "chrome"
+                | "msedge"
+                | "firefox"
+                | "vivaldi"
+                | "opera"
+                | "floorp"
+                | "zen"
+                | "librewolf"
+        )
+    )
 }
 fn matches_title(site: Site, title: &str) -> bool {
     let mut s = title.trim();
