@@ -29,7 +29,7 @@ pub struct Decoder {
     accept: Accept,
     partial: Read,
     result: Read,
-    finish: Read,
+    endpoint_samples: usize,
     quiet_samples: usize,
     reset: Release,
     free_rec: Release,
@@ -38,6 +38,7 @@ pub struct Decoder {
     idle_samples: usize,
     audio: Option<Vec<i16>>,
     pending: Option<mpsc::SyncSender<Utterance>>,
+    in_flight: usize,
     epoch: u64,
 }
 
@@ -45,8 +46,9 @@ pub struct Decoder {
 pub enum Speech {
     Ready,
     Level(u8),
-    Partial(String),
+    Partial(String, Instant),
     Final(String, Instant),
+    Skipped(Instant),
     Resumed(bool),
     End(String),
 }
@@ -152,7 +154,6 @@ impl Decoder {
             let accept = *dll.get::<Accept>(b"vosk_recognizer_accept_waveform_s\0")?;
             let partial = *dll.get::<Read>(b"vosk_recognizer_partial_result\0")?;
             let result = *dll.get::<Read>(b"vosk_recognizer_result\0")?;
-            let finish = *dll.get::<Read>(b"vosk_recognizer_final_result\0")?;
             let recognizer = open(weights.model, 16000.);
             ensure!(!recognizer.is_null(), "Spracherkennung nicht verfügbar.");
             Ok(Self {
@@ -162,13 +163,14 @@ impl Decoder {
                 accept,
                 partial,
                 result,
-                finish,
+                endpoint_samples: 0,
                 quiet_samples: 0,
                 last: String::new(),
                 started: None,
                 idle_samples: 0,
                 audio: nano.then(Vec::new),
                 pending: None,
+                in_flight: 0,
                 epoch: 0,
             })
         }
@@ -176,6 +178,8 @@ impl Decoder {
     pub fn reset(&mut self) {
         unsafe { (self.reset)(self.recognizer) };
         self.epoch += 1;
+        self.in_flight = 0;
+        self.endpoint_samples = 0;
         self.quiet_samples = 0;
         self.idle_samples = 0;
         self.started = None;
@@ -224,26 +228,23 @@ impl Decoder {
         }
         let status = unsafe { (self.accept)(self.recognizer, pcm.as_ptr(), pcm.len() as i32) };
         ensure!(status >= 0, "Fehler beim Erkennen der Sprache");
-        // A short, complete playback/scroll phrase can end after 480 ms of
-        // silence. Flush the recognizer and use its FINAL output only. Leave
-        // dictation, click targets and longer requests on the normal endpoint.
+        // A partial like "Pausiere das Video" can still acquire a negation.
+        // Leave the decoder open across a short pause. Bound the extra wait
+        // independently of the level meter so background noise cannot stall it.
         self.quiet_samples = if loud {
             0
         } else {
             self.quiet_samples.saturating_add(pcm.len())
         };
-        let flush = status == 0
-            && self.pending.is_some()
-            && self.quiet_samples >= 7680
-            && quick_control(&self.last);
-        let done = status > 0 || flush;
-        let read = if flush {
-            self.finish
-        } else if done {
-            self.result
+        self.endpoint_samples = if status > 0 {
+            self.endpoint_samples.saturating_add(pcm.len())
         } else {
-            self.partial
+            0
         };
+        let done = status > 0
+            && (self.audio.is_none()
+                || endpoint_ready(self.quiet_samples, self.endpoint_samples, &self.last));
+        let read = if done { self.result } else { self.partial };
         let raw = unsafe { read(self.recognizer) };
         ensure!(!raw.is_null(), "Leeres Sprachergebnis");
         let v: serde_json::Value =
@@ -253,6 +254,7 @@ impl Decoder {
             .unwrap_or("")
             .trim();
         if done {
+            self.endpoint_samples = 0;
             self.quiet_samples = 0;
             self.idle_samples = 0;
             // Do not finalize a fragment while speech is still arriving
@@ -288,6 +290,7 @@ impl Decoder {
                             crate::live::Command::Stop | crate::live::Command::Cancel
                         ) {
                             self.epoch += 1;
+                            self.in_flight = 0;
                             buf.clear();
                             return Ok(Some(Speech::Final(text.to_owned(), start)));
                         }
@@ -304,6 +307,7 @@ impl Decoder {
                                     "Spracherkennung kommt nicht hinterher. Bitte erneut starten."
                                 )
                             })?;
+                        self.in_flight += 1;
                         return Ok(None);
                     }
                     crate::transcribe::recognize(buf)?
@@ -319,19 +323,25 @@ impl Decoder {
                 return Ok(Some(Speech::Final(final_text, start)));
             }
         } else if !text.is_empty() && self.last != text {
-            self.started.get_or_insert(captured);
+            let started = *self.started.get_or_insert(captured);
             self.last = text.into();
-            return Ok(Some(Speech::Partial(self.last.clone())));
+            // Later utterances cannot overtake an earlier final result.
+            if self.in_flight == 0 {
+                return Ok(Some(Speech::Partial(self.last.clone(), started)));
+            }
         }
         Ok(None)
     }
 }
-fn quick_control(words: &str) -> bool {
-    crate::intent::scroll(words).is_some()
-        || (words.split_whitespace().count() <= 6
-            && !words.starts_with("klick")
-            && !words.starts_with("drück")
-            && crate::media::Playback::parse(words).is_some())
+fn endpoint_ready(quiet: usize, endpoint: usize, words: &str) -> bool {
+    // At 16 kHz, aim for 800 ms of silence, adding at most 320 ms to
+    // Vosk's endpoint. Stop and cancellation keep their fast path.
+    quiet >= 12_800
+        || endpoint >= 5_120
+        || matches!(
+            crate::live::command(words),
+            crate::live::Command::Stop | crate::live::Command::Cancel
+        )
 }
 
 fn resolve_transcript(stream: &str, final_text: &str) -> String {
@@ -360,6 +370,16 @@ fn resolve_transcript(stream: &str, final_text: &str) -> String {
         && crate::web::command(stream) == Some(site)
     {
         return tail.to_owned();
+    }
+    if normalized == "schrullen" && matches!(stream, "scroll" | "scrolle" | "scrollen") {
+        return "scrollen".into();
+    }
+    if crate::desktop::rename_request(&normalized) {
+        return final_text
+            .trim()
+            .trim_end_matches(['.', '!', '?', ','])
+            .trim()
+            .to_owned();
     }
     normalized
 }
@@ -580,6 +600,20 @@ impl Listener {
         })
     }
 }
+// A slow first GPU load can outlive the intended window. Discard only
+// the affected utterance, leaving capture and later results intact.
+fn final_event(started: Instant, age: Duration, result: Result<String>) -> Result<Speech> {
+    if age >= Duration::from_secs(12) {
+        return Ok(Speech::Skipped(started));
+    }
+    let text = result?;
+    Ok(if text.is_empty() {
+        Speech::Skipped(started)
+    } else {
+        Speech::Final(text, started)
+    })
+}
+
 fn listen(
     tx: &mpsc::Sender<Speech>,
     stop: mpsc::Receiver<()>,
@@ -602,15 +636,11 @@ fn listen(
             .name("opendive-final-asr".into())
             .spawn(move || {
                 for u in queue {
-                    // Preserve recognition order. Only unambiguous bounded controls
-                    // may use a complete first-pass result. Never dispatch a partial.
-                    let decoded = if quick_control(&u.words) {
-                        Ok(u.words.clone())
-                    } else {
-                        crate::transcribe::prepare()
-                            .and_then(|_| crate::transcribe::recognize(&u.pcm))
-                            .map(|s| resolve_transcript(&u.words, &s))
-                    };
+                    // Every actionable utterance goes through the selected
+                    // final model, including short playback and scroll commands.
+                    let decoded = crate::transcribe::prepare()
+                        .and_then(|_| crate::transcribe::recognize(&u.pcm))
+                        .map(|s| resolve_transcript(&u.words, &s));
                     if results
                         .send((u.epoch, u.started, u.ended, decoded))
                         .is_err()
@@ -625,7 +655,8 @@ fn listen(
     let start = Instant::now();
     let mut last = Instant::now();
     let mut captured = start - Duration::from_millis(40);
-    while start.elapsed() < Duration::from_secs(600) && stop.try_recv().is_err() {
+    let mut activity = start;
+    while activity.elapsed() < Duration::from_secs(600) && stop.try_recv().is_err() {
         if let Ok(phrase) = replies.try_recv() {
             drop(mic);
             let stopped = std::cell::Cell::new(false);
@@ -649,14 +680,12 @@ fn listen(
             if decoder.epoch != epoch {
                 continue;
             }
-            ensure!(
-                ended.elapsed() < Duration::from_secs(12),
-                "Transkription zu spät. Bitte wiederholen."
-            );
-            let text = result?;
-            if !text.is_empty() {
-                tx.send(Speech::Final(text, started))?;
+            decoder.in_flight = decoder.in_flight.saturating_sub(1);
+            let event = final_event(started, ended.elapsed(), result)?;
+            if matches!(event, Speech::Final(..)) {
+                activity = Instant::now();
             }
+            tx.send(event)?;
         }
         let Some(block) = mic.read()? else {
             ensure!(
@@ -670,6 +699,9 @@ fn listen(
         let level = block.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
         tx.send(Speech::Level((level / 100).min(100) as u8))?;
         if let Some(e) = decoder.push(&block, captured)? {
+            if matches!(e, Speech::Final(..)) {
+                activity = Instant::now();
+            }
             tx.send(e)?;
         }
         // A delayed batch must never make early speech appear to follow a preview.
@@ -688,7 +720,7 @@ pub fn check_mic() -> Result<()> {
             Speech::Ready => ready = Some(Instant::now()),
             Speech::Level(_) => blocks += 1,
             Speech::End(reason) => bail!("{reason}"),
-            Speech::Partial(_) | Speech::Final(..) | Speech::Resumed(_) => (),
+            Speech::Partial(..) | Speech::Final(..) | Speech::Skipped(_) | Speech::Resumed(_) => (),
         }
     }
     let ready = ready.context("Mikrofon war nicht bereit")?;
@@ -709,26 +741,41 @@ pub fn check_mic() -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn short_controls_only() {
+    fn slow_start_discards_only_stale_commands() {
+        let start = Instant::now();
+        let event = |age| final_event(start, age, Ok("scroll runter".to_owned())).unwrap();
+        assert!(matches!(event(Duration::from_secs(12)), Speech::Skipped(t) if t == start));
+        assert!(
+            matches!(event(Duration::from_millis(150)), Speech::Final(s, _) if s == "scroll runter")
+        );
+        assert!(matches!(
+            final_event(start, Duration::ZERO, Ok(String::new())).unwrap(),
+            Speech::Skipped(_)
+        ));
+    }
+
+    #[test]
+    fn wait_for_the_end_of_commands() {
         for t in [
             "pausiere das video",
-            "spiel das video weiter",
-            "scroll wieder nach oben",
+            "scroll nach unten",
+            "öffne einen tab",
+            "",
         ] {
-            assert!(quick_control(t));
+            assert!(!endpoint_ready(7680, 640, t));
+            assert!(endpoint_ready(12800, 640, t));
+            assert!(endpoint_ready(0, 5120, t));
         }
-        for t in [
-            "bestätigen",
-            "stopp",
-            "nicht pausieren",
-            "öffne musik",
-            "klicke auf pause",
-            "tippe pause",
-            "schreibe scroll runter",
-            "klick löschen",
-        ] {
-            assert!(!quick_control(t), "{t}");
-        }
+        assert!(endpoint_ready(0, 640, "stopp"));
+        assert!(endpoint_ready(0, 640, "abbrechen"));
+        assert_eq!(
+            resolve_transcript("scroll nach unten", "Scroll nach oben."),
+            "scroll nach oben"
+        );
+        assert_eq!(
+            resolve_transcript("pausiere das video", "Pausiere das Video nicht."),
+            "pausiere das video nicht"
+        );
     }
     #[test]
     fn normalize_commands_and_keep_stops() {
@@ -746,6 +793,12 @@ mod tests {
         );
         assert_eq!(resolve_transcript("stopp", "Öffne YouTube."), "stopp");
         assert_eq!(resolve_transcript("shop", "Stopp!"), "stopp");
+        assert_eq!(resolve_transcript("scroll", "Schrullen."), "scrollen");
+        assert_eq!(resolve_transcript("irgendwas", "Schrullen."), "schrullen");
+        assert_eq!(
+            resolve_transcript("benenne", "Benenne den Ordner Videos in Urlaub um."),
+            "Benenne den Ordner Videos in Urlaub um"
+        );
         assert_eq!(resolve_transcript("öffne", "Bestätigen."), "");
         assert_eq!(resolve_transcript("bestätigen", "Ausführen!"), "ausführen");
         assert_eq!(resolve_transcript("abbrechen", "Ausführen!"), "abbrechen");

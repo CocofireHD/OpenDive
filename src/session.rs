@@ -42,7 +42,7 @@ pub struct Preview {
 }
 
 pub enum Event {
-    Media(&'static str),
+    Completed(&'static str),
     Guidance(String, String, Option<(i32, i32)>),
     Review(Preview),
     Write(usize, oneshot::Sender<()>),
@@ -156,7 +156,7 @@ impl Session {
         let out = Out { tx, ui };
         let spec = task.clone();
         let job = tokio::spawn(async move {
-            let result = run(&out, target, spec, http, cache).await;
+            let result = run(&out, target, spec, http, cache, origin).await;
             let info = match result {
                 Ok(message) => message,
                 Err(e) => format!("{e:#}"),
@@ -217,6 +217,21 @@ impl Session {
             read_only || cursor()? == self.origin,
             "Maus bewegt. Du hast wieder die Kontrolle."
         );
+        // An accessibility selection can move keyboard focus to the new
+        // tab before its provider reports success. Keep the window pinned.
+        // Each actual input still checks the exact focus at dispatch.
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|p| p.approval.is_none() && matches!(p.action, Action::Click { .. }))
+            && self.task.instruction.starts_with("Klicke auf tab ")
+        {
+            ensure!(
+                self.target.same_window(Target::foreground()?),
+                "Fenster gewechselt."
+            );
+            return Ok(());
+        }
         self.target.check()
     }
 
@@ -275,8 +290,10 @@ struct Proposal {
 enum Proof {
     Name(String),
     Control(crate::controls::Control),
+    Tab(String, crate::controls::Control),
     Ocr(std::sync::Arc<local::Observation>),
     Pixels(std::sync::Arc<Frame>),
+    Scroll((i32, i32)),
     Direct,
 }
 impl Proposal {
@@ -325,9 +342,9 @@ async fn shortcut(
                 tokio::task::spawn_blocking(move || Lookup::new()?.scroll_area(target, pos)),
             )
             .await;
-            let point = match found {
-                Ok(Ok(Ok(p))) => p,
-                _ => target.scroll_point()?,
+            let (point, proof) = match found {
+                Ok(Ok(Ok(p))) => (p, Proof::Scroll(pos)),
+                _ => (target.scroll_point()?, Proof::Direct),
             };
             return Ok(Some(Proposal {
                 action: Action::Scroll {
@@ -337,7 +354,7 @@ async fn shortcut(
                 },
                 point: Some(point),
                 detail: "Lokal".into(),
-                proof: Proof::Direct,
+                proof,
             }));
         }
         Intent::Label {
@@ -345,7 +362,7 @@ async fn shortcut(
             guide,
             explicit,
         } => (name, guide || task.preview_only, explicit),
-        _ => anyhow::bail!("Wähle „Steuern“ für Texteingabe oder Scrollen."),
+        _ => anyhow::bail!("Wähle „Automatik“ für Texteingabe oder Scrollen."),
     };
     if let Some(want) = crate::media::Playback::parse(&task.instruction) {
         let controls = crate::controls::buttons(target).await.unwrap_or_default();
@@ -382,6 +399,15 @@ async fn shortcut(
             });
         }
         anyhow::bail!("Keinen steuerbaren Player im aktiven Fenster gefunden.");
+    }
+    if explicit && let Some(query) = name.strip_prefix("tab ") {
+        let tab = crate::controls::tab(target, query).await?;
+        return Ok(Some(Proposal::at(
+            tab.center,
+            guide,
+            format!("Tab · {}", tab.name),
+            Proof::Tab(query.into(), tab),
+        )));
     }
     if explicit && let Some(s) = crate::controls::selector(name) {
         let c = crate::controls::ordinal(target, s).await?;
@@ -478,7 +504,15 @@ async fn run(
     task: Task,
     http: reqwest::Client,
     mut cache: Option<Warm>,
+    origin: (i32, i32),
 ) -> Result<String> {
+    if task.automatic
+        && !task.preview_only
+        && let Some(result) = crate::browse::foreground(target, &task.instruction, origin).await?
+    {
+        out.send(Event::Completed(result))?;
+        std::future::pending::<()>().await;
+    }
     if let Some(model) = &task.local_name {
         ensure!(
             task.preview_only && task.model.is_none() && !task.continue_after,
@@ -495,7 +529,7 @@ async fn run(
     }) = &local_result
         && let Some(want) = crate::media::Playback::parse(&task.instruction)
     {
-        out.send(Event::Media(want.result()))?;
+        out.send(Event::Completed(want.result()))?;
         std::future::pending::<()>().await;
     }
     let mut history = task.history.clone();
@@ -694,6 +728,10 @@ async fn run(
             proposal.action = guidance(proposal.action);
         }
         let a = proposal.action;
+        if task.automatic && explicit_click(&task.instruction) && matches!(a, Action::Point { .. })
+        {
+            anyhow::bail!("Klickziel nicht eindeutig erkannt. Nichts angeklickt.");
+        }
         if let Action::Type { text } = &a {
             ensure!(
                 task.instruction.contains(text.as_str()),
@@ -726,6 +764,7 @@ async fn run(
                     .is_ok()
             }
             (Action::Scroll { .. }, _) => true,
+            (Action::Click { .. }, Proof::Tab(..)) => true,
             (Action::Click { .. }, Proof::Control(c)) if c.video() => true,
             (Action::Click { .. }, Proof::Control(c))
                 if c.playback().is_some()
@@ -769,6 +808,32 @@ async fn run(
         }
         timeout(REVIEW, rx).await.context("Vorschau abgelaufen")??;
         match &proposal.proof {
+            Proof::Tab(query, c) => {
+                let origin = cursor()?;
+                let fresh = crate::controls::tab(target, query).await?;
+                ensure!(
+                    c.still_matches(&fresh),
+                    "Tab hat sich geändert. Auftrag gestoppt."
+                );
+                let (tx, rx) = oneshot::channel();
+                tokio::task::spawn_blocking(move || {
+                    let result = Lookup::new().and_then(|api| {
+                        api.select_tab(target.hwnd, &fresh.name, fresh.center, || {
+                            ensure!(
+                                !tx.is_closed() && cursor()? == origin,
+                                "Tab-Wechsel abgebrochen."
+                            );
+                            target.check()?;
+                            target.hit(fresh.center)
+                        })
+                    });
+                    let _ = tx.send(result);
+                });
+                if rx.await?? {
+                    out.send(Event::Completed("Tab ist aktiv."))?;
+                    std::future::pending::<()>().await;
+                }
+            }
             Proof::Control(c) => {
                 let fresh = if c.playback().is_some() {
                     crate::controls::buttons(target).await?
@@ -787,6 +852,28 @@ async fn run(
             ),
             Proof::Ocr(obs) => local::recheck(target.hwnd, obs, point.context("Kein Ziel")?)?,
             Proof::Pixels(frame) => fresh(feed.as_ref().context("Keine Aufnahme")?, frame, &a)?,
+            Proof::Scroll(origin) => {
+                let origin = *origin;
+                let point = point.context("Kein Scrollbereich")?;
+                let Action::Scroll { steps, .. } = a else {
+                    anyhow::bail!("Ungültiger Scrollauftrag.")
+                };
+                let (tx, rx) = oneshot::channel();
+                tokio::task::spawn_blocking(move || {
+                    let result = Lookup::new().and_then(|api| {
+                        api.scroll_native(target, origin, point, steps, || tx.is_closed())
+                    });
+                    let _ = tx.send(result);
+                });
+                if rx.await?? {
+                    out.send(Event::Completed(if steps > 0 {
+                        "Nach oben gescrollt."
+                    } else {
+                        "Nach unten gescrollt."
+                    }))?;
+                    std::future::pending::<()>().await;
+                }
+            }
             Proof::Direct => {}
         }
         if automatic
@@ -865,7 +952,7 @@ fn guidance(action: Action) -> Action {
     match action {
         Action::Click { x, y } | Action::Scroll { x, y, .. } => Action::Point { x, y },
         Action::Type { .. } => Action::Answer {
-            text: "Für Texteingabe bitte „Steuern“ wählen.".into(),
+            text: "Für Texteingabe bitte „Automatik“ wählen.".into(),
         },
         other => other,
     }

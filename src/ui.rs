@@ -295,14 +295,14 @@ fn draw_panel(h: HWND, dc: HDC) {
             label(
                 dc,
                 rect(22, 200, 510, 21),
-                "Automatik führt einfache Sprachaufträge selbstständig aus.",
+                "Die Automatik führt eindeutige Aufträge direkt aus.",
                 muted,
                 MID,
             );
             label(
                 dc,
                 rect(22, 223, 510, 21),
-                "Bei unklaren Aktionen fragt OpenDive nach. „Abbrechen“ stoppt den Auftrag.",
+                "Bei unklaren Zielen stoppt der Auftrag. Mit Esc brichst du ihn ab.",
                 muted,
                 MID,
             );
@@ -1128,14 +1128,10 @@ impl Panel {
             ACT => {
                 if let Some(i) = self.menu(
                     ACT,
-                    &["Nur zeigen", "Jeden Schritt bestätigen", "Automatik"],
-                    if self.mode == AUTO {
-                        2
-                    } else {
-                        usize::from(self.mode == ACT)
-                    },
+                    &["Nur zeigen", "Automatik"],
+                    usize::from(self.mode == AUTO),
                 ) {
-                    self.mode = [GUIDE, ACT, AUTO][i];
+                    self.mode = [GUIDE, AUTO][i];
                     if i != 0 {
                         self.embed = false;
                     }
@@ -1231,8 +1227,6 @@ impl Panel {
                 ACT,
                 if self.mode == AUTO {
                     "Automatik"
-                } else if self.mode == ACT {
-                    "Manuell"
                 } else {
                     "Nur zeigen"
                 },
@@ -1374,8 +1368,6 @@ impl Panel {
                 "Der Anbieter erhält Auftrag und Fensterbild. Audio bleibt lokal."
             } else if self.mode == AUTO {
                 "Per Mikrofon über Apps hinweg arbeiten. „Stopp“ beendet die Sitzung."
-            } else if self.mode == ACT {
-                "Zum Ausführen „Bestätigen“ sagen. „Stopp“ beendet die Sitzung."
             } else {
                 "Nur Markierungen und Antworten. Keine Eingaben."
             };
@@ -1660,7 +1652,7 @@ fn panel_profiles_and_layout() -> Result<()> {
             panel.refresh();
         }
         if profile > 0 {
-            panel.mode = ACT;
+            panel.mode = AUTO;
             panel.refresh();
         }
         unsafe {

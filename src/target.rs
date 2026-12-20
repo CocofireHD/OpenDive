@@ -104,7 +104,12 @@ impl Target {
     pub fn scroll_point(&self) -> Result<(i32, i32)> {
         self.check()?;
         let p = cursor()?;
-        if self.bounds.contains(p) && p.1 >= self.bounds.y + 80 && self.hit(p).is_ok() {
+        let top_margin = if crate::web::is_browser(self.hwnd) {
+            160
+        } else {
+            80
+        };
+        if self.bounds.contains(p) && p.1 >= self.bounds.y + top_margin && self.hit(p).is_ok() {
             return Ok(p);
         }
         for xy in [(500, 690), (380, 700), (620, 700), (500, 350)] {
@@ -203,6 +208,52 @@ impl Target {
                 _ => bail!("Unsupported action"),
             }
         }
+        self.send(&inputs)
+    }
+
+    /// Only fixed browser chords from the local command parser can reach here.
+    pub fn tab_shortcut(&self, shortcut: crate::tabs::Shortcut) -> Result<()> {
+        use crate::tabs::Shortcut;
+        self.check()?;
+        ensure!(
+            crate::web::is_browser(self.hwnd),
+            "Für diesen Tab-Befehl muss ein Browser im Vordergrund sein."
+        );
+        let keys: &[u16] = match shortcut {
+            Shortcut::New => &[VK_CONTROL, VK_T],
+            Shortcut::Next => &[VK_CONTROL, VK_TAB],
+            Shortcut::Previous => &[VK_CONTROL, VK_SHIFT, VK_TAB],
+            Shortcut::Last => &[VK_CONTROL, VK_9],
+        };
+        self.chord(keys)
+    }
+
+    pub(crate) fn show_desktop(&self) -> Result<()> {
+        self.chord(&[VK_LWIN, VK_D])
+    }
+
+    fn chord(&self, keys: &[u16]) -> Result<()> {
+        let mut inputs = Vec::with_capacity(keys.len() * 2);
+        for (&key, flags) in keys
+            .iter()
+            .map(|k| (k, 0))
+            .chain(keys.iter().rev().map(|k| (k, KEYEVENTF_KEYUP)))
+        {
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: key,
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            });
+        }
+        self.send(&inputs)
+    }
+
+    fn send(&self, inputs: &[INPUT]) -> Result<()> {
         ensure!(!inputs.is_empty(), "No input");
         self.check()?;
         unsafe {

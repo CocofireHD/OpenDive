@@ -115,7 +115,7 @@ impl Action {
     }
     pub fn describe(&self) -> String {
         match self {
-            Self::Click { .. } => "Markierte Stelle anklicken".into(),
+            Self::Click { .. } => "Klicke auf das geprüfte Ziel …".into(),
             Self::Point { .. } => "Hier ist die gesuchte Stelle.".into(),
             Self::Type { text } => format!("„{text}“ eingeben"),
             Self::Scroll { steps, .. } => format!(
@@ -364,6 +364,20 @@ impl Model {
         Ok(parsed.text.chars().take(210).collect())
     }
 
+    pub(crate) async fn analyze(&self, http: &Client, input: Value) -> Result<String> {
+        ensure!(
+            self.provider == Provider::Ollama && !self.name.to_lowercase().contains("cloud"),
+            "Analysen laufen nur lokal."
+        );
+        let mut body = self.prompt(crate::work::SYSTEM, input.to_string());
+        body["options"]["num_predict"] = json!(420);
+        body["options"]["num_ctx"] = json!(8192);
+        body["format"] = json!({"type":"object","properties":{
+            "kurz":{"type":"string"},"details":{"type":"string"},"belege":{"type":"array","items":{"type":"integer"}}
+        },"required":["kurz","details","belege"]});
+        let reply = self.request(http, body, |_| {}).await?;
+        Ok(self.provider.raw(&reply)?.to_owned())
+    }
     pub async fn researched_answer(
         &self,
         client: &Client,

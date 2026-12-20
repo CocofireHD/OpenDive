@@ -1077,7 +1077,7 @@ fn voice_fixture(files: &[String]) -> Result<()> {
             let clock = Instant::now();
             let result = decoder.push(block, clock)?;
             match result {
-                Some(Speech::Partial(_)) => {
+                Some(Speech::Partial(..)) => {
                     partials += 1;
                     ensure!(
                         unsafe { GetWindowLongPtrW(parent, GWLP_USERDATA) } == 0,
@@ -1170,7 +1170,7 @@ fn replay(files: &[String]) -> Result<()> {
         let mut final_text = Vec::new();
         for block in samples.chunks(640) {
             match decoder.push(block, Instant::now())? {
-                Some(Speech::Partial(_)) => partials += 1,
+                Some(Speech::Partial(..)) => partials += 1,
                 Some(Speech::Final(s, _)) => final_text.push(s),
                 _ => {}
             }
@@ -1262,7 +1262,7 @@ fn flow_fixture(path: &str) -> Result<()> {
             .map(|b| i16::from_le_bytes(*b))
             .collect();
         match decoder.push(&samples, Instant::now())? {
-            Some(Speech::Partial(_)) => partials += 1,
+            Some(Speech::Partial(..)) => partials += 1,
             Some(Speech::Final(s, _)) => words.push(s),
             _ => (),
         }

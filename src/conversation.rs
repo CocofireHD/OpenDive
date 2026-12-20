@@ -141,6 +141,9 @@ impl Conversation {
             site.active()
                 .is_some_and(|a| t.is_some_and(|b| a.same_window(b)))
         });
+        if crate::desktop::rename_request(raw) {
+            return raw.trim().trim_end_matches(['.', '!', '?', ',']).to_owned();
+        }
         self.expand(raw, active)
     }
     fn expand(&self, raw: &str, site: Option<Site>) -> String {

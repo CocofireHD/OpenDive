@@ -40,7 +40,7 @@ impl Site {
             _ => None,
         }
     }
-    fn url(self) -> &'static str {
+    pub(crate) fn url(self) -> &'static str {
         match self {
             Self::YouTube => "https://www.youtube.com/",
             Self::Discord => "https://discord.com/app",
@@ -58,10 +58,10 @@ impl Site {
     pub fn open(self) -> Result<()> {
         navigate(self.url())
     }
-    fn search_url(self, query: &str) -> Result<reqwest::Url> {
+    pub(crate) fn search_url(self, query: &str) -> Result<reqwest::Url> {
         let (path, key) = match self {
             Site::YouTube => ("results", "search_query"),
-            Site::GitHub => ("search", "q"),
+            Site::GitHub | Site::X => ("search", "q"),
             _ => anyhow::bail!("Diese Website unterstützt noch keine direkte Suche."),
         };
         ensure!(
@@ -238,23 +238,25 @@ impl Site {
             let mut title = [0u16; 260];
             let n = unsafe { GetWindowTextW(t.hwnd as _, title.as_mut_ptr(), title.len() as i32) };
             let title = String::from_utf16_lossy(&title[..n as usize]);
-            matches_title(self, &title)
-                && matches!(
-                    apps::process_of(t.hwnd).as_deref(),
-                    Some(
-                        "brave"
-                            | "chrome"
-                            | "msedge"
-                            | "firefox"
-                            | "vivaldi"
-                            | "opera"
-                            | "floorp"
-                            | "zen"
-                            | "librewolf"
-                    )
-                )
+            matches_title(self, &title) && is_browser(t.hwnd)
         })
     }
+}
+pub fn is_browser(hwnd: isize) -> bool {
+    matches!(
+        apps::process_of(hwnd).as_deref(),
+        Some(
+            "brave"
+                | "chrome"
+                | "msedge"
+                | "firefox"
+                | "vivaldi"
+                | "opera"
+                | "floorp"
+                | "zen"
+                | "librewolf"
+        )
+    )
 }
 fn matches_title(site: Site, title: &str) -> bool {
     let mut s = title.trim();

@@ -6,6 +6,10 @@ use std::collections::VecDeque;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Switch(String),
+    Browse(crate::browse::Batch),
+    Tab(crate::tabs::Shortcut),
+    Desktop,
+    Rename(crate::desktop::Rename),
     Calculate(crate::calculator::Expression),
     Website(crate::web::Site),
     Search(crate::web::Site, String),
@@ -176,8 +180,10 @@ fn action_start(s: &str) -> bool {
         "spiel weiter",
         "spiele weiter",
         "drück",
-        "scrolle ",
-        "scroll ",
+        "scroll",
+        "runterscroll",
+        "hochscroll",
+        "benenn",
         "zeige ",
         "zeig ",
         "suche ",
@@ -191,6 +197,8 @@ fn action_start(s: &str) -> bool {
         "sag ",
         "erkläre ",
         "mach ",
+        "neuer tab",
+        "nächster tab",
     ]
     .iter()
     .any(|a| s.starts_with(a))
@@ -305,22 +313,81 @@ fn append(plan: &mut VecDeque<Step>, sentence: &str) -> Result<()> {
     plan.push_back(Step::Task(task));
     Ok(())
 }
+fn polite_command(raw: &str) -> Option<String> {
+    let trim = |mut s: &str| {
+        while let Some(t) = ["bitte ", "doch ", "mir ", "mal ", "kurz ", "einmal "]
+            .iter()
+            .find_map(|p| s.strip_prefix(p))
+        {
+            s = t;
+        }
+        s.trim_end_matches(" bitte").to_owned()
+    };
+    let s = raw
+        .trim_start_matches("kannst du ")
+        .trim_start_matches("könntest du ")
+        .trim_start_matches("würdest du ");
+    let text = trim(s);
+    let (verb, name) = if let Some((verb, name)) = text.split_once(' ')
+        && matches!(
+            verb,
+            "klicke"
+                | "klick"
+                | "drück"
+                | "drücke"
+                | "öffne"
+                | "öffnet"
+                | "oeffne"
+                | "zeige"
+                | "zeig"
+        ) {
+        (verb, trim(name))
+    } else if let Some((name, verb)) = text.rsplit_once(' ')
+        && matches!(verb, "klicken" | "drücken" | "öffnen")
+        && ![
+            "wie ", "wo ", "warum ", "wann ", "schreib", "tippe ", "zeige ", "zeig ", "suche ",
+            "such ",
+        ]
+        .iter()
+        .any(|p| name.starts_with(p))
+        && (s != raw
+            || name.starts_with("auf ")
+            || matches!(name, "neuen tab" | "einen tab" | "einen neuen tab")
+            || navigation(name))
+    {
+        (verb, trim(name))
+    } else {
+        return None;
+    };
+    if crate::intent::negated(&name) {
+        return None;
+    }
+    match verb {
+        "zeige" | "zeig" => Some(format!("zeige mir {name}")),
+        "öffne" | "öffnet" | "oeffne" | "öffnen" => Some(format!("öffne {name}")),
+        _ => {
+            let name = name.trim_start_matches("auf ").trim_end_matches(" an");
+            Some(format!("klicke auf {}", trim(name)))
+        }
+    }
+}
+
 pub fn compile(text: &str) -> Result<VecDeque<Step>> {
-    let raw = text.trim().to_lowercase();
+    let raw = text
+        .trim()
+        .trim_end_matches(['.', '?', '!', ','])
+        .to_lowercase();
     let mut normalized = raw.as_str();
-    while let Some(tail) = [
-        "ähm, ",
-        "äh, ",
-        "ähm ",
-        "äh ",
-        "bitte ",
-        "kannst du bitte ",
-        "könntest du bitte ",
-    ]
-    .iter()
-    .find_map(|p| normalized.strip_prefix(p))
+    while let Some(tail) = ["ähm, ", "äh, ", "ähm ", "äh ", "bitte "]
+        .iter()
+        .find_map(|p| normalized.strip_prefix(p))
     {
         normalized = tail;
+    }
+    if let Some(tail) = normalized.strip_prefix("und ")
+        && action_start(tail.trim_start_matches("dann "))
+    {
+        normalized = tail.trim_start_matches("dann ");
     }
     let normalized = normalized
         .replace("zeig mir, ", "zeig mir ")
@@ -331,7 +398,71 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
     );
     let mut plan = VecDeque::new();
     let parts = clauses(&normalized);
-    for clause in &parts {
+    let mut background = false;
+    for (index, clause) in parts.iter().enumerate() {
+        let mut clause = clause.trim_start_matches("bitte ");
+        if index == 0
+            && let Some(request) = [
+                " im hintergrund",
+                " mit browse",
+                " mit opencode browse",
+                " mit open code browse",
+            ]
+            .iter()
+            .find_map(|suffix| clause.strip_suffix(suffix))
+            && [
+                "öffne ",
+                "öffnen ",
+                "mach ",
+                "mache ",
+                "gehe auf ",
+                "geh auf ",
+                "suche ",
+                "such ",
+            ]
+            .iter()
+            .any(|p| request.starts_with(p))
+        {
+            background = true;
+            clause = request;
+        }
+        let polite = polite_command(clause);
+        let clause = polite.as_deref().unwrap_or(clause);
+        if crate::intent::negated(clause)
+            && (action_start(clause)
+                || clause.contains(" tab ")
+                || clause.contains("scroll")
+                || clause.contains("pausier"))
+            && ![
+                "schreibe ",
+                "schreib ",
+                "tippe ",
+                "suche ",
+                "such ",
+                "erkläre ",
+                "fasse ",
+                "lies ",
+            ]
+            .iter()
+            .any(|p| clause.starts_with(p))
+        {
+            bail!("Verneinter Befehl. Nichts ausgeführt.");
+        }
+        if crate::desktop::requested(clause) {
+            plan.push_back(Step::Desktop);
+            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            continue;
+        }
+        if let Some(rename) = crate::desktop::Rename::parse(clause, text)? {
+            plan.push_back(Step::Rename(rename));
+            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            continue;
+        }
+        if let Some(step) = crate::tabs::command(clause) {
+            plan.push_back(step);
+            ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
+            continue;
+        }
         if let Some(expr) = crate::calculator::parse(clause) {
             if !matches!(plan.back(),Some(Step::Switch(name)) if name=="calculator") {
                 plan.push_back(Step::Switch("calculator".into()));
@@ -340,7 +471,7 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
             ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
             continue;
         }
-        let utterance = clause.trim_start_matches("bitte ");
+        let utterance = clause;
         let prior = match plan.back() {
             Some(Step::Website(site)) => Some(*site),
             _ => None,
@@ -409,6 +540,9 @@ pub fn compile(text: &str) -> Result<VecDeque<Step>> {
         append(&mut plan, clause)?;
         ensure!(plan.len() <= MAX, "Maximal zehn Teilschritte pro Auftrag.");
     }
+    if background {
+        return Ok([Step::Browse(crate::browse::Batch::parse(plan)?)].into());
+    }
     if plan.contains(&Step::InsertAnswer) {
         for step in &mut plan {
             if let Step::Task(t) = step
@@ -437,7 +571,7 @@ pub fn insert(answer: &str) -> Result<String> {
     // Embedded quotes must not terminate the local literal.
     Ok(format!("Tippe \"{}\"", answer.replace('"', "”")))
 }
-/// Conservative local gate. Unclassified actions retain the normal review.
+/// Routine navigation labels that can be independently rechecked in the foreground app.
 pub fn navigation(name: &str) -> bool {
     matches!(
         name.trim().to_lowercase().as_str(),
@@ -489,6 +623,30 @@ pub fn navigation(name: &str) -> bool {
             | "navigation"
             | "sprache"
             | "language"
+            | "downloads"
+            | "benachrichtigungen"
+            | "notifications"
+            | "profil"
+            | "profile"
+            | "konto"
+            | "account"
+            | "kontakte"
+            | "contacts"
+            | "dokumente"
+            | "documents"
+            | "bilder"
+            | "pictures"
+            | "videos"
+            | "musik"
+            | "music"
+            | "aktualisieren"
+            | "neu laden"
+            | "reload"
+            | "refresh"
+            | "vollbild"
+            | "fullscreen"
+            | "abbrechen"
+            | "cancel"
     )
 }
 #[cfg(test)]
@@ -624,7 +782,7 @@ mod tests {
         assert!(insert("Hallo\n").is_err());
     }
     #[test]
-    fn uncertain_actions_need_review() {
+    fn uncertain_actions_are_not_automatic() {
         for n in [
             "Senden",
             "Delete",
@@ -696,7 +854,8 @@ pub fn needs_planning(text: &str, steps: &VecDeque<Step>) -> bool {
     if ids.is_empty()
         || steps
             .iter()
-            .any(|s| matches!(s, Step::Website(_) | Step::Search(..)))
+            .any(|s| matches!(s, Step::Website(_) | Step::Search(..) | Step::Tab(_) | Step::Desktop | Step::Rename(_) | Step::Browse(_))
+                || matches!(s, Step::Task(t) if t.starts_with("Klicke auf tab ") || t.starts_with("Zeige mir tab ")))
     {
         return false;
     }

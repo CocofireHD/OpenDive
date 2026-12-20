@@ -136,6 +136,13 @@ impl Lookup {
         }
     }
     pub fn scroll_area(&self, t: crate::target::Target, p: (i32, i32)) -> Result<(i32, i32)> {
+        self.scroll_region(t, p).map(|(point, _)| point)
+    }
+    fn scroll_region(
+        &self,
+        t: crate::target::Target,
+        p: (i32, i32),
+    ) -> Result<((i32, i32), IUIAutomationElement)> {
         t.check()?;
         let mut best = None;
         unsafe {
@@ -173,13 +180,89 @@ impl Lookup {
                     continue;
                 }
                 let score = (inside, i64::from(right - x) * i64::from(bottom - y));
-                if best.is_none_or(|(s, _)| score > s) {
-                    best = Some((score, point));
+                if best.as_ref().is_none_or(|(s, _, _)| score > *s) {
+                    best = Some((score, point, i));
                 }
             }
+            t.check()?;
+            let (_, point, index) = best.context("Kein Scrollbereich")?;
+            Ok((point, nodes.GetElement(index)?))
         }
-        t.check()?;
-        best.map(|(_, p)| p).context("Kein Scrollbereich")
+    }
+
+    /// Prefer the target's native scroll provider when its position can be read.
+    /// No input is issued after cancellation or to a different pane.
+    pub fn scroll_native(
+        &self,
+        target: crate::target::Target,
+        origin: (i32, i32),
+        point: (i32, i32),
+        steps: i8,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<bool> {
+        let Ok((fresh, element)) = self.scroll_region(target, origin) else {
+            return Ok(false);
+        };
+        ensure!(fresh == point, "Scrollbereich hat sich verschoben.");
+        scroll_element(&element, steps, || {
+            ensure!(
+                !cancelled() && crate::target::cursor()? == origin,
+                "Scrollen abgebrochen."
+            );
+            target.check()?;
+            target.hit(point)
+        })
+    }
+    pub(crate) fn select_tab(
+        &self,
+        hwnd: isize,
+        name: &str,
+        center: (i32, i32),
+        guard: impl Fn() -> Result<()>,
+    ) -> Result<bool> {
+        unsafe {
+            let root = self.api.ElementFromHandle(HWND(hwnd as _))?;
+            let tabs = self.api.CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &VARIANT::from(UIA_TabItemControlTypeId.0),
+            )?;
+            let items = root.FindAll(TreeScope_Descendants, &tabs)?;
+            for i in 0..items.Length()?.min(500) {
+                let item = items.GetElement(i)?;
+                let b = item.CurrentBoundingRectangle()?;
+                if (b.left.midpoint(b.right), b.top.midpoint(b.bottom)) != center {
+                    continue;
+                }
+                let title = item.CurrentName()?.to_string();
+                ensure!(
+                    title.split_whitespace().eq(name.split_whitespace())
+                        && !item.CurrentIsOffscreen()?.as_bool()
+                        && item.CurrentIsEnabled()?.as_bool(),
+                    "Tab hat sich geändert."
+                );
+                let Ok(select) = item.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                ) else {
+                    return Ok(false);
+                };
+                guard()?;
+                if select.CurrentIsSelected()?.as_bool() {
+                    return Ok(true);
+                }
+                guard()?;
+                if select.Select().is_err() {
+                    return Ok(false);
+                }
+                for delay in [15, 40, 90, 160] {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    if select.CurrentIsSelected().is_ok_and(|v| v.as_bool()) {
+                        return Ok(true);
+                    }
+                }
+                anyhow::bail!("Tab-Wechsel konnte nicht geprüft werden.");
+            }
+        }
+        anyhow::bail!("Tab nicht mehr sichtbar.")
     }
     pub fn find(&self, hwnd: isize, label: &str) -> Result<(i32, i32)> {
         self.locate(hwnd, label, false)
@@ -187,7 +270,7 @@ impl Lookup {
     pub fn navigation(&self, hwnd: isize, label: &str) -> Result<(i32, i32)> {
         ensure!(
             crate::flow::navigation(label),
-            "Manuelle Freigabe erforderlich."
+            "Kein eindeutiges Navigationsziel."
         );
         self.locate(hwnd, label, true)
     }
@@ -251,5 +334,50 @@ impl Lookup {
             }
             found.context("No exact accessible name found. Try a vision model.")
         }
+    }
+}
+
+/// Returns false only before a successful native scroll request. Never send
+/// a second wheel gesture just because the provider animates the transition.
+fn scroll_element(
+    element: &IUIAutomationElement,
+    steps: i8,
+    guard: impl Fn() -> Result<()>,
+) -> Result<bool> {
+    unsafe {
+        let Ok(pattern) =
+            element.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+        else {
+            return Ok(false);
+        };
+        let (Ok(before), Ok(view)) = (
+            pattern.CurrentVerticalScrollPercent(),
+            pattern.CurrentVerticalViewSize(),
+        ) else {
+            return Ok(false);
+        };
+        if !(0.0..=100.0).contains(&before) || !(0.0..100.0).contains(&view) || view == 0.0 {
+            return Ok(false);
+        }
+        let destination =
+            (before - f64::from(steps) * 12.0 * view / (100.0 - view)).clamp(0.0, 100.0);
+        if destination == before {
+            return Ok(false);
+        }
+        guard()?;
+        if pattern.SetScrollPercent(-1.0, destination).is_err() {
+            return Ok(false);
+        }
+        for delay in [15, 35, 75, 120] {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            guard()?;
+            if let Ok(now) = pattern.CurrentVerticalScrollPercent()
+                && (0.0..=100.0).contains(&now)
+                && (now - before) * (destination - before) > 0.0
+            {
+                return Ok(true);
+            }
+        }
+        anyhow::bail!("Scrollen angefordert, aber keine Bewegung erkannt.");
     }
 }

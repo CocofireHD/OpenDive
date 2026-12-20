@@ -4,7 +4,7 @@ use opendive::flow::{self, Step};
 use opendive::model::Action;
 use opendive::session;
 use opendive::{
-    live::{self, Command, Live},
+    live::{self, Command, Early, Live, Phase},
     speech::{Listener, Speech},
 };
 use opendive::{
@@ -28,7 +28,6 @@ const MIC_KEY: i32 = 5;
 const ONE_KEY: i32 = 6;
 const START: i32 = 1;
 const STOP: i32 = 2;
-const APPROVE: i32 = 3;
 
 struct Background {
     screen: bool,
@@ -37,6 +36,7 @@ struct Background {
 struct App {
     panel: Panel,
     questions: research::Dialogue,
+    work: opendive::work::Work,
     background: Option<Background>,
     context: opendive::conversation::Conversation,
     sketch: Option<tokio::sync::oneshot::Receiver<Result<opendive::diagram::Diagram>>>,
@@ -53,6 +53,9 @@ impl App {
         self.background = None;
         self.sketch = None;
         self.last_sketch = None;
+        if self.work.working() || self.live.as_ref().is_some_and(|l| !l.typed) {
+            self.work = Default::default();
+        }
         if self.live.as_ref().is_some_and(|l| !l.typed) {
             self.context.clear();
             self.questions = Default::default();
@@ -62,7 +65,7 @@ impl App {
         self.armed = None;
         self.settling = None;
         unsafe {
-            for id in [START, STOP, APPROVE] {
+            for id in [START, STOP] {
                 UnregisterHotKey(self.panel.main, id);
             }
             KillTimer(self.panel.main, 1);
@@ -82,12 +85,15 @@ impl App {
         }
         self.running = None;
         self.settling = None;
-        unsafe {
-            UnregisterHotKey(self.panel.main, APPROVE);
-        }
         if let Some(live) = &mut self.live {
+            if let Some(e) = &mut live.early {
+                if e.phase == Phase::Running {
+                    e.phase = Phase::Failed;
+                } else if e.phase == Phase::Waiting {
+                    live.early = None;
+                }
+            }
             live.pending.clear();
-            live.reviewed = None;
             live.cache = None;
             live.flow = None;
             live.prior = None;
@@ -129,11 +135,15 @@ impl App {
         plan.completed += 1;
         plan.origin = origin;
         plan.after = Instant::now() + Duration::from_millis(125);
-        live.reviewed = None;
         self.running = None;
         self.settling = None;
-        unsafe {
-            UnregisterHotKey(self.panel.main, APPROVE);
+        if let Some(early) = &mut live.early
+            && early.phase == Phase::Running
+        {
+            early.phase = Phase::Done;
+            live.flow = None;
+            self.panel.live("Hört weiter zu", &result, None);
+            return;
         }
         if plan.queue.is_empty() {
             let count = plan.completed;
@@ -181,12 +191,40 @@ impl App {
         let Some(live) = &mut self.live else {
             return Ok(());
         };
+        if live.flow.is_none()
+            && let Some(e) = &mut live.early
+            && e.phase == Phase::Waiting
+            && e.since.elapsed() >= Duration::from_millis(180)
+            && !live::crosses_focus_change(e.started, live.changed_at)
+            && self.background.is_none()
+            && live.pending.is_empty()
+            && live.template.automatic
+            && !live.template.preview_only
+            && self.panel.mode == ui::AUTO
+        {
+            e.phase = Phase::Running;
+            live.flow = Some(live::Plan::new([e.step.clone()].into(), cursor()?));
+        }
         let Some(plan) = &mut live.flow else {
             return Ok(());
         };
         let origin = plan.origin;
         ensure!(cursor()? == origin, "Maus bewegt. Auftrag angehalten.");
         if Instant::now() < plan.after {
+            return Ok(());
+        }
+        if let Some(until) = plan.desktop_until {
+            if opendive::desktop::active() {
+                live.target = Target::foreground().ok();
+                self.context.focus(live.target);
+                plan.desktop_until = None;
+                self.step_done("Desktop ist aktiv.".into(), origin);
+            } else {
+                ensure!(
+                    Instant::now() < until,
+                    "Desktop konnte nicht aktiviert werden."
+                );
+            }
             return Ok(());
         }
         if let Some(job) = &mut plan.planner {
@@ -200,6 +238,18 @@ impl App {
                 Err(TryRecvError::Empty) => return Ok(()),
                 Err(TryRecvError::Closed) => bail!("Planung abgebrochen."),
             }
+        }
+        if let Some(job) = &mut plan.browse {
+            use tokio::sync::oneshot::error::TryRecvError;
+            match job.try_recv() {
+                Ok(value) => {
+                    plan.browse = None;
+                    self.step_done(value?, origin);
+                }
+                Err(TryRecvError::Empty) => (),
+                Err(TryRecvError::Closed) => bail!("Browse abgebrochen."),
+            }
+            return Ok(());
         }
         if let Some(job) = &mut plan.calculation {
             use tokio::sync::oneshot::error::TryRecvError;
@@ -287,6 +337,70 @@ impl App {
                 plan.calculation = Some(rx);
                 return Ok(());
             }
+            Step::Desktop => {
+                ensure!(
+                    live.template.automatic && !live.template.preview_only,
+                    "Automatik ist aus."
+                );
+                live.cache = None;
+                live.prior = None;
+                self.panel.clear();
+                opendive::desktop::show(live.target)?;
+                live.target = None;
+                plan.desktop_until = Some(Instant::now() + Duration::from_secs(2));
+                return Ok(());
+            }
+            Step::Rename(rename) => {
+                ensure!(
+                    live.template.automatic && !live.template.preview_only && live.early.is_none(),
+                    "Umbenennen erst nach dem vollständigen Auftrag."
+                );
+                let result = rename.run()?;
+                self.step_done(result, origin);
+                return Ok(());
+            }
+            Step::Tab(shortcut) => {
+                ensure!(
+                    live.template.automatic
+                        && !live.template.preview_only
+                        && self.panel.mode == ui::AUTO,
+                    "Tab-Wechsel ist nur in der Automatik möglich."
+                );
+                let target = Target::foreground()?;
+                ensure!(
+                    live.target.is_some_and(|t| t.same_window(target)),
+                    "Browserfenster gewechselt."
+                );
+                live.cache = None;
+                live.prior = None;
+                self.panel.clear();
+                target.tab_shortcut(shortcut)?;
+                self.context.focus(None);
+                self.step_done(shortcut.status().into(), origin);
+                return Ok(());
+            }
+            Step::Browse(batch) => {
+                ensure!(
+                    live.template.automatic
+                        && !live.template.preview_only
+                        && self.panel.mode == ui::AUTO,
+                    "Browse braucht Automatik."
+                );
+                live.cache = None;
+                live.prior = None;
+                self.panel
+                    .live("OpenCode Browse", "Arbeite im Hintergrund …", None);
+                let (mut tx, rx) = tokio::sync::oneshot::channel();
+                plan.browse = Some(rx);
+                tokio::spawn(async move {
+                    tokio::select! {
+                        biased;
+                        _ = tx.closed() => (),
+                        result = batch.run() => { let _ = tx.send(result); }
+                    }
+                });
+                return Ok(());
+            }
             Step::Search(site, query) => {
                 ensure!(
                     !live.template.preview_only && self.panel.mode == ui::AUTO,
@@ -371,6 +485,8 @@ impl App {
         task.instruction = instruction;
         if opendive::intent::scroll(&task.instruction).is_some()
             || opendive::media::Playback::parse(&task.instruction).is_some()
+            || task.instruction.starts_with("Klicke auf tab ")
+            || task.instruction.starts_with("Zeige mir tab ")
         {
             task.model = None;
             task.continue_after = false;
@@ -462,16 +578,39 @@ impl App {
                         );
                     }
                 }
-                Speech::Final(..) | Speech::Partial(_) if live.speaking.is_some() => (),
+                Speech::Final(..) | Speech::Partial(..) if live.speaking.is_some() => (),
+                Speech::Skipped(started) => {
+                    let info = "Kein aktueller Sprachbefehl erkannt. Bitte wiederholen.";
+                    if live.early.as_ref().is_some_and(|e| e.started == started) {
+                        live.early = None;
+                        self.finish(info);
+                    } else if live.flow.is_none()
+                        && self.running.is_none()
+                        && live.speaking.is_none()
+                        && self.background.is_none()
+                        && self.sketch.is_none()
+                    {
+                        live.cache = None;
+                        self.panel.live("Hört zu", info, None);
+                    }
+                }
                 Speech::End(reason) => {
                     self.reset(&reason);
                     return Ok(());
                 }
-                Speech::Partial(text) => {
-                    if live.reviewed.is_none()
+                Speech::Partial(text, started) => {
+                    if live.template.automatic
+                        && !live.typed
                         && live.flow.is_none()
-                        && !self.running.as_ref().is_some_and(Session::marking)
+                        && self.running.is_none()
+                        && self.background.is_none()
+                        && self.sketch.is_none()
+                        && live.pending.is_empty()
+                        && !live::crosses_focus_change(started, live.changed_at)
                     {
+                        Early::update(&mut live.early, &text, started);
+                    }
+                    if live.flow.is_none() && !self.running.as_ref().is_some_and(Session::marking) {
                         if self.background.is_none()
                             && live.cache.is_none()
                             && !research::may_be_question(&text)
@@ -499,30 +638,15 @@ impl App {
                         return Ok(());
                     }
                     Command::Cancel => {
+                        self.work = Default::default();
+                        live.early = None;
                         self.panel.hide_drawing();
                         self.last_sketch = None;
                         self.finish("Abgebrochen. Was möchtest du stattdessen tun?");
                     }
-                    Command::Confirm => {
-                        if live::may_approve(live.reviewed, started) {
-                            live.reviewed = None;
-                            self.approve()?;
-                        } else if live.reviewed.is_none() {
-                            self.panel.live(
-                                "Hört zu",
-                                "Es gibt gerade nichts zu bestätigen.",
-                                None,
-                            );
-                        } else if let Some(review) =
-                            self.running.as_ref().and_then(|s| s.review.as_ref())
-                        {
-                            self.panel.live(
-                                "Bitte jetzt erneut „Bestätigen“ sagen",
-                                &review.action.describe(),
-                                review.point,
-                            );
-                        }
-                    }
+                    // There is no pending permission to grant. Never let a
+                    // stray confirmation become a new desktop instruction.
+                    Command::Confirm => (),
                     Command::Submit(_) if live::crosses_focus_change(started, live.changed_at) => {
                         self.finish(
                             "Das Fenster hat während der Eingabe gewechselt. Bitte wiederholen.",
@@ -533,7 +657,60 @@ impl App {
                         self.sketch = None;
                         self.background = None;
                         let query = text.trim().to_lowercase();
-                        if !live.typed {
+                        if live.early.as_ref().is_some_and(|e| {
+                            e.started < started
+                                || (e.started == started && e.phase == Phase::Waiting)
+                        }) {
+                            live.early = None;
+                        }
+                        let continued = live.early.as_ref().is_some_and(|e| e.started == started);
+                        if !continued
+                            && live.template.automatic
+                            && !live.template.preview_only
+                            && live.flow.is_none()
+                            && self.running.is_none()
+                            && let Some(text) = self.work.for_editor(&text)
+                        {
+                            match text {
+                                Ok(answer) => {
+                                    let mut plan = live::Plan::new(
+                                        [Step::Switch("notepad".into()), Step::InsertAnswer].into(),
+                                        cursor()?,
+                                    );
+                                    plan.answer = Some(answer);
+                                    live.flow = Some(plan);
+                                }
+                                Err(e) => self.finish(&e.to_string()),
+                            }
+                            continue;
+                        }
+                        if !continued
+                            && live.template.automatic
+                            && !live.template.preview_only
+                            && let Some(message) = self.work.submit(
+                                &text,
+                                live.target,
+                                live.template.model.as_ref(),
+                                &self.client,
+                                self.panel.research,
+                            )
+                        {
+                            if live.typed && !self.work.working() {
+                                self.reset(&message);
+                            } else {
+                                self.panel.live(
+                                    if live.typed {
+                                        "Analyse"
+                                    } else {
+                                        "Analyse · Hört zu"
+                                    },
+                                    &message,
+                                    None,
+                                );
+                            }
+                            continue;
+                        }
+                        if !live.typed && !continued {
                             let request = self.questions.route(&query, self.panel.research, false);
                             if !matches!(request, research::Request::Local) {
                                 let model = live.template.model.clone();
@@ -549,20 +726,18 @@ impl App {
                             self.answer(&reply);
                             continue;
                         }
-                        if opendive::diagram::requested(&query, self.last_sketch.as_ref()) {
+                        if !continued
+                            && opendive::diagram::requested(&query, self.last_sketch.as_ref())
+                        {
                             let model = live.template.model.clone();
                             let prior = self.last_sketch.take();
                             let http = self.client.clone();
                             live.flow = None;
                             live.cache = None;
-                            live.reviewed = None;
                             live.pending.clear();
                             live.prior = None;
                             self.running = None;
                             self.settling = None;
-                            unsafe {
-                                UnregisterHotKey(self.panel.main, APPROVE);
-                            }
                             self.panel.clear();
                             self.panel.live("Zeichne …", &query, None);
                             let (mut tx, rx) = tokio::sync::oneshot::channel();
@@ -590,6 +765,7 @@ impl App {
                             live.requests = 0;
                         }
                         if live.flow.is_some()
+                            && !continued
                             && (opendive::media::Playback::parse(&query).is_some()
                                 || opendive::intent::scroll(&query).is_some())
                             && live.flow.as_ref().is_some_and(|p| {
@@ -609,7 +785,6 @@ impl App {
                             self.settling = None;
                         }
                         if live.flow.is_some()
-                            && live.reviewed.is_none()
                             && !self.running.as_ref().is_some_and(Session::marking)
                         {
                             if live.pending.len() < 3 {
@@ -645,16 +820,12 @@ impl App {
                             };
                             instruction = format!("Klicke auf {label}");
                         }
-                        live.reviewed = None;
                         live.prior = None;
                         if self.panel.mode == ui::AUTO {
                             self.running = None;
                             self.settling = None;
-                            unsafe {
-                                UnregisterHotKey(self.panel.main, APPROVE);
-                            }
                             live.flow = None;
-                            let queue = if follow_up {
+                            let mut queue = if follow_up {
                                 [Step::Task(instruction)].into()
                             } else {
                                 let request = self.context.resolve(&text, live.target);
@@ -666,8 +837,18 @@ impl App {
                                     }
                                 }
                             };
+                            if continued && let Some(early) = live.early.take() {
+                                if let Err(e) = early.reconcile(&mut queue) {
+                                    self.finish(&e.to_string());
+                                    continue;
+                                }
+                                if queue.is_empty() {
+                                    self.finish("Bereits ausgeführt.");
+                                    continue;
+                                }
+                            }
                             let mut planner = None;
-                            if !follow_up && flow::needs_planning(&text, &queue) {
+                            if !continued && !follow_up && flow::needs_planning(&text, &queue) {
                                 let Some(model) = live.template.model.clone() else {
                                     self.finish("Bitte zuerst „Wechsle zu …“ sagen oder ein Chatmodell wählen.");
                                     continue;
@@ -688,20 +869,9 @@ impl App {
                                 });
                                 planner = Some(rx);
                             }
-                            let total = queue.len();
-                            live.flow = Some(live::Plan {
-                                planner,
-                                reading: false,
-                                queue,
-                                total,
-                                completed: 0,
-                                origin: cursor()?,
-                                switch: None,
-                                browser: None,
-                                calculation: None,
-                                after: Instant::now(),
-                                answer: None,
-                            });
+                            let mut plan = live::Plan::new(queue, cursor()?);
+                            plan.planner = planner;
+                            live.flow = Some(plan);
                             continue;
                         }
                         let current = Target::foreground()?;
@@ -719,9 +889,6 @@ impl App {
                         let cache = live.cache.take();
                         self.running = None;
                         self.settling = None;
-                        unsafe {
-                            UnregisterHotKey(self.panel.main, APPROVE);
-                        }
                         self.panel.live("Verarbeite", &text, None);
                         self.running = Some(Session::start_cached(
                             current,
@@ -753,7 +920,12 @@ impl App {
             voice || !instruction.is_empty(),
             "Gib zuerst einen Auftrag ein."
         );
-        if !voice {
+        if voice {
+            self.work = Default::default();
+        } else {
+            self.work.expire();
+        }
+        if !voice && !(p.mode == ui::AUTO && !p.embed && self.work.recognizes(&instruction)) {
             let request = self.questions.route(&instruction, p.research, false);
             if !matches!(request, research::Request::Local) {
                 return self.lookup(request, p.selected_model().ok().flatten());
@@ -775,11 +947,9 @@ impl App {
             "Lokal".into()
         };
         let hotkey = unsafe {
-            let stop = RegisterHotKey(p.main, STOP, MOD_NOREPEAT, VK_ESCAPE as u32) != 0;
-            ensure!(
-                stop || preview_only || voice,
-                "Globale Tasten gesperrt. Nutze das Mikrofon oder „Nur zeigen“."
-            );
+            // Some window managers reserve Escape. The timer also checks
+            // the key while an operation is pending.
+            RegisterHotKey(p.main, STOP, MOD_NOREPEAT, VK_ESCAPE as u32);
             let ok = RegisterHotKey(
                 p.main,
                 START,
@@ -914,13 +1084,13 @@ impl App {
                 ready: false,
                 target,
                 template,
-                reviewed: None,
                 changed_at: None,
                 prior: None,
                 cache: None,
                 pending: Default::default(),
                 requests: 0,
                 flow: None,
+                early: None,
                 speaking: None,
             });
             return Ok(());
@@ -939,26 +1109,6 @@ impl App {
         Ok(())
     }
 
-    fn approve(&mut self) -> Result<()> {
-        if let Some(s) = &mut self.running {
-            unsafe {
-                UnregisterHotKey(self.panel.main, APPROVE);
-            }
-            s.approve()?;
-            if let Some(live) = &mut self.live {
-                live.reviewed = None;
-                self.panel.live(
-                    "Bestätigt",
-                    "Prüfe das Ziel …",
-                    s.review.as_ref().and_then(|r| r.point),
-                );
-            } else {
-                self.panel.clear();
-            }
-        }
-        Ok(())
-    }
-
     fn lookup(&mut self, request: research::Request, model: Option<model::Model>) -> Result<()> {
         self.sketch = None;
         self.last_sketch = None;
@@ -966,13 +1116,9 @@ impl App {
         self.settling = None;
         if let Some(l) = &mut self.live {
             l.flow = None;
-            l.reviewed = None;
             l.prior = None;
             l.cache = None;
             l.pending.clear();
-        }
-        unsafe {
-            UnregisterHotKey(self.panel.main, APPROVE);
         }
         self.panel.clear();
         let (q, display) = match request {
@@ -1024,6 +1170,15 @@ impl App {
         Ok(())
     }
     fn check(&mut self) -> Result<()> {
+        if (self.armed.is_some()
+            || self.live.is_some()
+            || self.running.is_some()
+            || self.background.is_some())
+            && unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0
+        {
+            self.reset("Abgebrochen.");
+            return Ok(());
+        }
         if let Some((task, since)) = &self.armed
             && self.panel.mode == ui::AUTO
             && !task.preview_only
@@ -1105,6 +1260,32 @@ impl App {
                 );
             }
             self.listen()?;
+            // An analysis may finish while another foreground action runs.
+            // Never terminate that action, clear its plan or speak page data.
+            if let Some(message) = self.work.poll(&self.client)
+                && let Some(live) = &self.live
+            {
+                if live.typed && !self.work.working() {
+                    self.reset(&message);
+                    return Ok(());
+                }
+                if live.speaking.is_none()
+                    && live.flow.is_none()
+                    && self.running.is_none()
+                    && self.background.is_none()
+                    && self.sketch.is_none()
+                {
+                    self.panel.live(
+                        if live.typed {
+                            "Analyse"
+                        } else {
+                            "Analyse · Hört zu"
+                        },
+                        &message,
+                        None,
+                    );
+                }
+            }
             if let Err(e) = self.advance() {
                 self.finish(&format!("{e:#}"));
             }
@@ -1139,7 +1320,7 @@ impl App {
                     unsafe {
                         ShowWindow(self.panel.main, SW_SHOWMINNOACTIVE);
                         KillTimer(self.panel.main, 1);
-                        for id in [START, STOP, APPROVE] {
+                        for id in [START, STOP] {
                             UnregisterHotKey(self.panel.main, id);
                         }
                     }
@@ -1201,26 +1382,22 @@ impl App {
                 if !executable && preview.point.is_some() {
                     s.watch_click();
                 }
-                let auto = executable
-                    && preview.automatic
-                    && self.live.as_ref().is_some_and(|l| l.flow.is_some())
-                    && self.panel.mode == ui::AUTO;
-                if auto {
+                if executable {
+                    if !(preview.automatic
+                        && s.task.automatic
+                        && !s.task.preview_only
+                        && self.live.as_ref().is_some_and(|l| l.flow.is_some())
+                        && self.panel.mode == ui::AUTO)
+                    {
+                        self.finish("Aktion nicht eindeutig geprüft. Nichts ausgeführt.");
+                        return Ok(());
+                    }
                     self.panel
-                        .live("Automatik", &preview.action.describe(), preview.point);
+                        .live("Automatik", &preview.action.describe(), None);
                     s.review = Some(preview);
                     s.approve()?;
                     return Ok(());
                 }
-                let hotkey = executable
-                    && unsafe {
-                        RegisterHotKey(
-                            self.panel.main,
-                            APPROVE,
-                            MOD_CONTROL | MOD_NOREPEAT,
-                            VK_RETURN as u32,
-                        ) != 0
-                    };
                 let detail = preview.action.describe();
                 if let Action::Answer { text } = &preview.action {
                     if s.task.model.as_ref().is_some_and(|m| {
@@ -1241,14 +1418,13 @@ impl App {
                     return Ok(());
                 }
                 if let Some(live) = &mut self.live {
-                    if !executable
-                        && preview.point.is_some()
+                    if preview.point.is_some()
                         && let opendive::intent::Intent::Label { name, .. } =
                             opendive::intent::parse(&s.task.instruction)
                     {
                         live.prior = Some(name.into());
                     }
-                    if !executable && let Some(plan) = &mut live.flow {
+                    if let Some(plan) = &mut live.flow {
                         // A hint does not prove a requested click happened.
                         if !plan.queue.is_empty() {
                             let opendive::intent::Intent::Label { guide: true, .. } =
@@ -1263,36 +1439,18 @@ impl App {
                         }
                         live.flow = None;
                     }
-                    let head = if executable && live.typed {
-                        ensure!(hotkey, "Strg + Enter ist belegt.");
-                        "Strg + Enter bestätigen · Esc abbrechen"
-                    } else if executable {
-                        "„Bestätigen“ oder „Abbrechen“"
-                    } else {
-                        "Markiert · Zum Ausblenden klicken"
-                    };
-                    let transcript = if executable {
-                        format!("{}  ·  {}", detail, s.task.instruction)
-                    } else {
-                        preview
-                            .timing
-                            .rsplit_once(" · ")
-                            .map(|(_, s)| s.chars().take(100).collect())
-                            .unwrap_or(detail)
-                    };
-                    self.panel.live(head, &transcript, preview.point);
-                    live.reviewed = executable.then(Instant::now);
-                } else {
-                    ensure!(
-                        !executable || hotkey,
-                        "Strg + Enter ist belegt. Aktion abgebrochen."
+                    let transcript = preview
+                        .timing
+                        .rsplit_once(" · ")
+                        .map(|(_, s)| s.chars().take(100).collect())
+                        .unwrap_or(detail);
+                    self.panel.live(
+                        "Markiert · Zum Ausblenden klicken",
+                        &transcript,
+                        preview.point,
                     );
-                    let keys = if executable {
-                        "Strg + Enter  Bestätigen    Esc  Abbrechen"
-                    } else {
-                        "Klicken zum Ausblenden"
-                    };
-                    let head = format!("{keys}   ·   {}", preview.timing);
+                } else {
+                    let head = format!("Klicken zum Ausblenden   ·   {}", preview.timing);
                     self.panel.hint(&head, &detail, preview.point);
                 }
                 s.review = Some(preview);
@@ -1365,7 +1523,7 @@ impl App {
                     } else {
                         self.panel.hint(
                             "Nächster Schritt  ·  Esc zum Stoppen",
-                            "Jede Aktion benötigt eine neue Bestätigung.",
+                            "Prüfe das Fenster …",
                             None,
                         );
                     }
@@ -1401,7 +1559,11 @@ impl App {
                     }
                 }
             }
-            Event::Media(text) => {
+            Event::Completed(text) => {
+                ensure!(
+                    s.target.same_window(Target::foreground()?) && cursor()? == s.origin,
+                    "Fenster oder Mausposition geändert."
+                );
                 let origin = s.origin;
                 self.step_done(text.into(), origin);
             }
@@ -1501,7 +1663,6 @@ impl App {
                 }
                 START => self.start(None)?,
                 STOP => self.reset("Gestoppt. Keine Aktion ausstehend."),
-                APPROVE => self.approve()?,
                 _ => {}
             },
             WM_TIMER if msg.hwnd == self.panel.main => self.check()?,
@@ -1537,6 +1698,7 @@ fn app(local: Option<String>) -> Result<()> {
     let mut app = App {
         panel: Panel::create()?,
         questions: Default::default(),
+        work: Default::default(),
         background: None,
         context: Default::default(),
         sketch: None,
@@ -1556,6 +1718,7 @@ fn app(local: Option<String>) -> Result<()> {
         app.panel.speak = false;
     }
     if !smoke {
+        opendive::browse::warm();
         if let Some(name) = local {
             app.panel.select_local(name);
         }
@@ -1583,7 +1746,7 @@ fn app(local: Option<String>) -> Result<()> {
                 i == PROVIDERS.len() || !app.panel.model().is_empty(),
                 "No model label"
             );
-            app.panel.mode = ui::ACT;
+            app.panel.mode = ui::AUTO;
             app.panel.refresh();
             app.panel.options(ui::GUIDE);
         }
@@ -1596,16 +1759,9 @@ fn app(local: Option<String>) -> Result<()> {
             "Guide mode must be read only"
         );
         app.reset("Cancelled before capture");
-        app.panel.mode = ui::ACT;
+        app.panel.mode = ui::AUTO;
         app.panel.refresh();
-        app.arm(true)?;
-        ensure!(
-            app.armed
-                .as_ref()
-                .is_some_and(|(t, _)| t.voice && !t.preview_only && t.model.is_none()),
-            "Local voice control should arm without requiring global hotkeys"
-        );
-        app.reset("Cancelled before capture");
+        ensure!(!app.panel.embed, "Automatik darf nicht nur markieren");
         app.panel.choose(0);
         app.panel.options(ui::GUIDE);
         unsafe {
