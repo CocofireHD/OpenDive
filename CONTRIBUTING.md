@@ -11,12 +11,12 @@ git clone https://github.com/YOUR-USERNAME/OpenDive.git
 cd OpenDive
 git remote add upstream https://github.com/CocofireHD/OpenDive.git
 git fetch upstream
-git switch -c fix/describe-the-change upstream/main
+git switch --no-track -c fix/describe-the-change upstream/main
 cargo build --locked --release
 .\target\release\opendive.exe
 ```
 
-For changes specific to the [0.9 preview](https://github.com/CocofireHD/OpenDive/pull/1) before it lands, branch from `upstream/feat/private-local-inference` instead. Target the matching base when you open your PR. The app runs typed Windows commands without model downloads. Follow the [setup guide](README.md#try-it-on-windows-11-x64) to add voice or GGUF support.
+Open your pull request against `main` in `CocofireHD/OpenDive`. The app runs typed Windows commands without model downloads. Follow the [setup guide](README.md#try-it-on-windows-11-x64) to add voice or GGUF support.
 
 ## Find the right code
 

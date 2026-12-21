@@ -18,10 +18,10 @@ OpenDive is an independent, MIT-licensed Windows assistant. Press **F8** to spea
 
 ## Try it on Windows 11 x64
 
-Install [Git](https://git-scm.com/download/win), [Rust stable](https://rustup.rs/) with the MSVC toolchain and Visual Studio Build Tools with **Desktop development with C++**. Open PowerShell in a folder where you keep projects. This preview lives on [PR #1](https://github.com/CocofireHD/OpenDive/pull/1).
+Install [Git](https://git-scm.com/download/win), [Rust stable](https://rustup.rs/) with the MSVC toolchain and Visual Studio Build Tools with **Desktop development with C++**. Open PowerShell in a folder where you keep projects. Build OpenDive 0.9 from `main`.
 
 ```powershell
-git clone --branch feat/private-local-inference https://github.com/CocofireHD/OpenDive.git
+git clone --branch main https://github.com/CocofireHD/OpenDive.git
 cd OpenDive
 cargo build --release --locked
 .\Get-Speech.ps1

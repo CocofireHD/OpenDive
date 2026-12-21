@@ -79,7 +79,7 @@
               <h3 id="mode">Private mode</h3>
               <p id="description">Install the llama.cpp runtime. Open Settings and choose Load GGUF file. Pick a trusted local chat model. Basic Windows controls work without a model.</p>
             </div>
-            <a class="under" href="https://github.com/CocofireHD/OpenDive/blob/feat/private-local-inference/docs/private-inference.md">Read the privacy guide ↗</a>
+            <a class="under" href="https://github.com/CocofireHD/OpenDive/blob/main/docs/private-inference.md">Read the privacy guide ↗</a>
           </div>
           <figure class="screen"><img src="settings.png" id="profile" alt="Private mode with Load GGUF file and a local Qwen model" width="1104" height="722" loading="lazy"></figure>
         </div>
@@ -90,12 +90,12 @@
         <p class="eyebrow">03 &nbsp; / &nbsp; Windows 11 x64</p>
         <h2>Run it locally.</h2>
         <p>Install Git, Rust stable (MSVC) and Visual Studio Build Tools with Desktop development with C++. Run these commands in PowerShell.</p>
-        <p>For typed commands only, skip both installers. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> to type. Press <kbd>Esc</kbd> to stop.</p>
-        <p class="hint">Preview build from <a class="under" href="https://github.com/CocofireHD/OpenDive/pull/1">pull request #1</a>. Supervise actions in Auto. Choose Guide to highlight controls without clicking.</p>
+        <p>For typed Windows controls, skip both installers. Run the first for voice and the second for local GGUF models. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> to type. Press <kbd>Esc</kbd> to stop.</p>
+        <p class="hint">Build OpenDive 0.9 from <code>main</code>. Supervise actions in Auto. Choose Guide to highlight controls without clicking.</p>
       </div>
       <div class="terminal">
         <div><span>PowerShell</span><button type="button" id="copy" aria-live="polite">Copy commands</button></div>
-        <pre><code id="commands">git clone --branch feat/private-local-inference https://github.com/CocofireHD/OpenDive.git
+        <pre><code id="commands">git clone --branch main https://github.com/CocofireHD/OpenDive.git
 cd OpenDive
 cargo build --release --locked
 .\Get-Speech.ps1
@@ -107,7 +107,7 @@ cargo build --release --locked
   <footer class="wrap">
     <a class="brand" href="#top"><img src="opendive.png" alt="" width="42" height="42">OpenDive</a>
     <span>Independent open-source project</span>
-    <a href="https://github.com/CocofireHD/OpenDive/blob/feat/private-local-inference/CONTRIBUTING.md">Contribute ↗</a>
+    <a href="https://github.com/CocofireHD/OpenDive/blob/main/CONTRIBUTING.md">Contribute ↗</a>
     <a href="https://github.com/CocofireHD/OpenDive/blob/main/LICENSE">MIT License ↗</a>
   </footer>
 </body>
